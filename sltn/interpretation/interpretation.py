@@ -41,7 +41,6 @@ from sltn.fol.term import (
     _NameTerm,
 )
 from sltn.interpretation.apply import (
-    _var_axis_names,
     apply_connective,
     apply_quantifier,
     apply_sat_agg,
@@ -60,8 +59,9 @@ from sltn.interpretation.logic import Logic
 from sltn.parse.pipeline import _unsorted_structural_variable_error
 from sltn.signature import FunctionSymbol, PredicateSymbol, Signature, Symbol
 
-# Variable values fixed by enclosing quantifiers (e.g. diagonalised groups) during evaluation.
-Assignment = dict[str, Tensor]
+# Axis names of variables fixed by enclosing diagonal quantifiers: inside 'forall (x, y)',
+# x and y share the axis '(x,y)'. A variable that is not in the assignment keeps its own axis.
+Assignment = dict[str, str]
 
 # Formula nodes whose value can contain connectives, so it differs inside a guard.
 _GUARD_DEPENDENT = (Not, And, Or, Implies, Equivalent, _BoundFormula, FormulaAxisSelect, KB)
@@ -368,7 +368,7 @@ class Interpretation(torch.nn.Module):
     def _eval(self, node: Any, asgn: Assignment) -> Tensor:
         """Evaluate *node* (Term or Formula) under this interpretation.
 
-        Results are cached (keyed on node repr + assignment identity) when
+        Results are cached (keyed on node repr, assignment and guard mode) when
         ``self._eval_cache`` is set by :meth:`forward`, and Type constraints are
         checked as set by :attr:`validate_type_constraint`.
         """
@@ -380,14 +380,12 @@ class Interpretation(torch.nn.Module):
             # Nodes that contain connectives have a different value inside a guard;
             # atoms and terms don't, so a network used in a guard and a body runs once.
             in_guard = self._in_guard and isinstance(node, _GUARD_DEPENDENT)
-            # Leave out assignment entries that hold the variable's own grounding:
-            # P(x) under 'forall x' then shares its cache entry with a free P(x).
-            # Entries that differ (e.g. the pairs of 'forall (x, y)') stay in the key.
-            defaults = self._eval_vars or {}
-            bound = frozenset((k, id(v)) for k, v in asgn.items() if defaults.get(k) is not v)
-            key = (node_repr, bound, in_guard)
+            # Nodes of the same type with equal reprs share one result, so a node's repr
+            # must show everything that affects its denotation (annotations, selections,
+            # output axes). The type separates e.g. g(x) as a formula from g(x) as a term.
+            key = (type(node), node_repr, frozenset(asgn.items()), in_guard)
             if key in cache:
-                return cache[key][0]
+                return cache[key]
         out = self._eval_node(node, asgn)
         mode = self._validate_type_constraint
         if mode == "all" or (mode == "groundings" and isinstance(node, _GROUNDING_NODES)):
@@ -396,8 +394,7 @@ class Interpretation(torch.nn.Module):
             except ValueError as exc:
                 raise ValueError(f"{exc} Value of {node!r}.") from None
         if cache is not None:
-            # Storing asgn keeps its tensors alive, so their ids can't be reused in this call.
-            cache[key] = (out, asgn)
+            cache[key] = out
         return out
 
     def _variable(self, name: str) -> Tensor:
@@ -409,6 +406,11 @@ class Interpretation(torch.nn.Module):
             memo[name] = self._variable_value(name)
         return memo[name]
 
+    def _assigned(self, name: str, asgn: Assignment) -> Tensor:
+        """The grounding of variable *name*, with its axis renamed as the assignment says."""
+        val = self._variable(name)
+        return val.rename_axes({name: asgn[name]}) if name in asgn else val
+
     def _eval_node(self, node: Any, asgn: Assignment) -> Tensor:
         """Dispatch evaluation of a single AST node."""
         match node:
@@ -418,13 +420,9 @@ class Interpretation(torch.nn.Module):
                     "call Signature.parse() before evaluation."
                 )
             case Variable() | StructuralVariable():
-                n = node.name
-                val = asgn[n] if n in asgn else self._variable(n)
-                return _apply_axis_renames(node.axis_annotations, val)
+                return _apply_axis_renames(node.axis_annotations, self._assigned(node.name, asgn))
             case Constant():
-                n = node.name
-                val = asgn[n] if n in asgn else self._constant_value(n)
-                return _apply_axis_renames(node.axis_annotations, val)
+                return _apply_axis_renames(node.axis_annotations, self._constant_value(node.name))
             case FunctionApplication():
                 evaluated = [self._eval(arg, asgn) for arg in node.args]
                 fn = self._resolve(node.symbol, structural_axes_override=node.output_axes)
@@ -500,21 +498,17 @@ class Interpretation(torch.nn.Module):
 
     def _eval_bound(self, node: Any, asgn: Assignment) -> Tensor:
         """Evaluate a Forall/Exists quantifier node."""
-        assignment = dict(asgn)
         sig = self.signature
+        grounded = [v for v in node.var_names if self._has_grounding(v)]
+        # A quantifier binds its variables afresh, also inside an outer diagonal group.
+        assignment = {k: a for k, a in asgn.items() if k not in node.var_names}
 
-        # Pre-populate assignment for quantified variables bound in the interpretation.
-        for vname in node.var_names:
-            if vname not in assignment and self._has_grounding(vname):
-                assignment[vname] = self._variable(vname)
-
-        # Diagonalise joint variable groups.
+        # A diagonal group shares one axis; Tensor.diag checks the sizes and names it.
         for group in node._var_groups:
-            if len(group) > 1:
-                present = [v for v in group if v in assignment]
-                if len(present) > 1:
-                    diag_vars = Tensor.diag(*[assignment[v] for v in present])
-                    assignment.update(zip(present, diag_vars, strict=True))
+            present = [v for v in group if v in grounded]
+            if len(present) > 1:
+                shared = Tensor.diag(*[self._variable(v) for v in present])[0]
+                assignment.update(dict.fromkeys(present, shared.variable_axes[0].name))
 
         # Individual and structural variables are never mixed in one quantifier
         # (rejected at parse time), and structural ones share one dimension.
@@ -529,7 +523,7 @@ class Interpretation(torch.nn.Module):
             axes = struct_var_names
         else:
             agg_op = self.logic.Forall if quantifier == "forall" else self.logic.Exists
-            axes = _var_axis_names([assignment[v] for v in node.var_names if v in assignment])
+            axes = list(dict.fromkeys(assignment.get(v, v) for v in grounded))
         return apply_quantifier(agg_op, formula_result, axes, mask=guard_result, quantifier=quantifier)
 
     def forward(self, target: Any) -> Tensor | list[Tensor] | Any:

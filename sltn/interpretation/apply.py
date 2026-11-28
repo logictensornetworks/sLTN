@@ -24,14 +24,6 @@ from sltn.interpretation.operators.base import AggregationOperator, ConnectiveOp
 
 # Internal helpers
 
-def _var_axis_names(vars: list) -> list[str]:
-    """Return unique variable-role axis names from a list of variable Tensors."""
-    seen: set = set()
-    for var in vars:
-        seen.update(var.free_variables)
-    return list(seen)
-
-
 def _exact(op: Any) -> Any:
     """Return *op* without its stable approximations, for evaluating guards.
 

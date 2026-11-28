@@ -777,3 +777,116 @@ def test_list_of_expressions_is_evaluated_once_with_shared_groundings():
     assert torch.allclose(forall.value, interp("forall x: P(x)").value)
     assert torch.allclose(exists.value, interp("exists x: P(x)").value)
     assert atom.axis_names == ["x", "bool"]
+
+
+def test_quantifier_rebinds_a_variable_of_an_outer_diagonal_group():
+    """In 'forall (x, y): (... & forall x: R(x, y))' the inner x ranges over every individual."""
+    torch.manual_seed(0)
+    sig = Signature("rebind")
+    sig.sort("S")
+    sig.variable("x", "S")
+    sig.variable("y", "S")
+    sig.predicate("R", ["S", "S"])
+    r = lambda a, b: torch.sigmoid(3 * (a - b))
+    interp = Interpretation(sig, S=Type("R1", shape=(1,)), x=torch.randn(4, 1), y=torch.randn(4, 1), R=r)
+
+    value = interp("forall (x, y): (R(x, y) & forall x: R(x, y))").value
+    logic, xs, ys = interp.logic, interp["x"], interp["y"]
+    inner = torch.stack([logic.Forall(r(xs, ys[k]).squeeze(-1), dim=0) for k in range(4)])
+    expected = logic.Forall(logic.And(r(xs, ys).squeeze(-1), inner), dim=0)
+    assert torch.allclose(value, expected.reshape(1), atol=1e-5)
+
+
+def test_term_and_formula_with_the_same_repr_do_not_share_a_cache_entry():
+    """g(x) as a formula is thresholded in classical mode, g(x) as an argument is not."""
+    sig = Signature("term_vs_formula")
+    sig.sort("S")
+    sig.variable("x", "S")
+    sig.function("g", ["S"], "Bool")
+    sig.predicate("P", ["Bool"])
+    interp = Interpretation(sig, S=Type("R1", shape=(1,)), x=torch.tensor([[0.3], [0.8]]),
+                            g=lambda a: a, P=lambda b: (b > 0.25).float())
+    crisp = interp.with_updates(logic=Logic.classical())
+
+    value = crisp("g(x) or P(g(x))").value.flatten()
+    assert torch.equal(value, torch.tensor([1.0, 1.0]))
+
+
+# ---------------------------------------------------------------------------
+# Cache consistency: the sub-formula cache must never change a denotation,
+# whether a formula is evaluated alone or together with others in one call.
+# ---------------------------------------------------------------------------
+
+_CACHE_FORMULAS = [
+    "g(x[d]) or B(g(x[d]))",
+    "P(x[d]) & forall x: P(x[d])",
+    "R(x[d], y[e])",
+    "forall (x, y): R(x[d], y[d])",
+    "forall x, y: R(x[d], y[d])",
+    "forall (x, y): (R(x[d], y[d]) & forall x: R(x[d], y[d]))",
+    "forall x | P(x[d]): Q(x[d])",
+    "exists x | R(x[d], y[d]): P(x[d])",
+    "forall e | nx(d, e): P(x[e])",
+    "forall e | (nx(d, e) & P(x[e])): Q(x[e])",
+    "forall d, e | nx(d, e): (P(x[d]) -> P(x[e]))",
+    "Rise(x[d])[e] & P(x[d])",
+    "(P(x[d]) & Q(x[e]))[d=-1]",
+    "Next(x) & P(x[d])",
+    "forall u: (P(u) <-> Q(u))",
+]
+
+
+@pytest.fixture(scope="module")
+def cache_interp():
+    torch.manual_seed(0)
+    sig = Signature("cache")
+    sig.sort("S")
+    sig.dimension("T")
+    for name in ["d", "e"]:
+        sig.structural_variable(name, "T")
+    for name in ["x", "y"]:
+        sig.variable(name, "S", dims=["T"])
+    sig.variable("u", "S")
+    sig.predicate("P", ["S"])
+    sig.predicate("Q", ["S"])
+    sig.predicate("R", ["S", "S"])
+    sig.predicate("B", ["Bool"])
+    sig.function("g", ["S"], "Bool")
+    sig.predicate("Rise", ["S"], input_dims=["T"], output_dims=["T"])
+    sig.structural_relation("nx", ["T", "T"])
+    sig.define("Next", ["a"], "forall e | nx(d, e): P(a[e])")
+
+    interp = Interpretation(sig)
+    interp["S"] = Type("R1", shape=(1,))
+    interp["x"], interp["y"], interp["u"] = torch.rand(3, 5, 1), torch.rand(3, 5, 1), torch.rand(3, 1)
+    interp["P"] = lambda a: torch.sigmoid(3 * a - 1)
+    interp["Q"] = lambda a: torch.sigmoid(1 - 2 * a)
+    interp["R"] = lambda a, b: torch.sigmoid(3 * (a - b))
+    interp["B"] = lambda b: (b > 0.3).float()
+    interp["g"] = lambda a: a.clamp(0, 1)
+    interp["Rise"] = lambda a: torch.sigmoid(a - a.roll(1, 1))
+    days = torch.arange(5)
+    interp["nx"] = (days.unsqueeze(1) + 1 == days.unsqueeze(0)).float()
+    return sig, interp
+
+
+@pytest.mark.filterwarnings("ignore:.*occur both quantified and free")  # P(x) bound and free on purpose
+@pytest.mark.parametrize("logic", [None, Logic.classical()], ids=["default", "classical"])
+def test_cache_does_not_change_denotations(cache_interp, logic):
+    """Each formula, alone or with all the others in one call and in either order, matches the uncached value."""
+    sig, base = cache_interp
+    interp = base if logic is None else base.with_updates(logic=logic)
+    formulas = [sig.parse(s) for s in _CACHE_FORMULAS]
+
+    interp.use_cache = False
+    expected = [interp(f) for f in formulas]
+    interp.use_cache = True
+    try:
+        for order in (formulas, formulas[::-1]):
+            results = dict(zip(map(repr, order), interp(order)))
+            for f, ref in zip(formulas, expected):
+                for got in (interp(f), results[repr(f)]):
+                    assert got.axis_names == ref.axis_names, f
+                    assert torch.allclose(got.value, ref.value, atol=1e-6), f
+    finally:
+        base.use_cache = True
