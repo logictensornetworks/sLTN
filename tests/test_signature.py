@@ -352,8 +352,8 @@ def test_define_input_dims_accepts_structural_axis_alias():
     sig.parse("Emb(x[s1])")
 
 
-def test_define_rewrites_template_output_axes_when_parameter_uses_struct_axis_alias():
-    """Call ``x[s1]`` must rename template output tags ``[s, …]`` to ``[s1, …]`` (not leave ``s``)."""
+def test_define_body_annotation_names_the_output_axes():
+    """The body's ``G(X[s])[s, v]`` keeps its axis names when called as ``F(x[s1])``."""
     from sltn.fol.formula import TermFormula
     from sltn.fol.term import FunctionApplication
 
@@ -370,7 +370,7 @@ def test_define_rewrites_template_output_axes_when_parameter_uses_struct_axis_al
     assert isinstance(term, TermFormula)
     inner = term.term
     assert isinstance(inner, FunctionApplication)
-    assert inner.output_axes == ["s1", "v"]
+    assert inner.output_axes == ["s", "v"]
 
 
 def test_define_distinct_param_axis_indices_duplicate_subtree():
@@ -854,3 +854,33 @@ def test_consumed_dimension_rejects_arguments_without_it():
 @pytest.mark.parametrize("formula", ["P(x[t], x[t])", "P(x[t], z)", "Q(x[t], x[t])", "Q(x[t], x[t1])"])
 def test_consumed_dimension_accepts_up_to_declared_axes(formula):
     _consuming_sig().parse(formula)
+
+
+def test_redeclaring_a_variable_drops_its_stale_aliases():
+    """x1, registered when used, follows a later redeclaration of x."""
+    import warnings
+    sig = Signature("aliases")
+    sig.sort("S")
+    sig.sort("U")
+    sig.variable("x", "S")
+    sig.predicate("PU", ["U"])
+    sig.predicate("P", ["S"])
+    sig.parse("P(x1)")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sig.variable("x", "U")
+    assert sig.parse("PU(x1)").args[0].symbol.sort.name == "U"
+
+
+@pytest.mark.parametrize("first, second", [("t", "t1"), ("t1", "t"), ("t", "t'")])
+def test_a_variable_and_its_alias_name_cannot_both_be_declared(first, second):
+    """t1 and t' are aliases of t: declaring both, in either order, is rejected."""
+    sig = Signature("aliases")
+    sig.dimension("T")
+    sig.structural_variable(first, "T")
+    with pytest.raises(ValueError, match="alias"):
+        sig.structural_variable(second, "T")
+    sig.sort("S")
+    sig.variable("x", "S")
+    with pytest.raises(ValueError, match="alias"):
+        sig.variable("x1", "S")

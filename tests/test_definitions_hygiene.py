@@ -84,5 +84,5 @@ def test_parameter_with_different_axis_annotations():
     sig.predicate("C", ["E"])
     sig.structural_relation("next", ["S", "S"])
     sig.define("Inc", ["X"], "forall s1 | next(s, s1): (C(X[s]) -> C(X[s1]))")
-    text = _names(sig.parse("forall x: forall t: Inc(x[t])"))
-    assert "x[t]" in text and "x[s1]" in text
+    text = _names(sig.parse("forall x: forall s: Inc(x[t])"))   # the body names the axes s, s1
+    assert "x[s]" in text and "x[s1]" in text

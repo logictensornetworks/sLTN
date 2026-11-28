@@ -191,6 +191,12 @@ class Tensor:
             raise ValueError(
                 f"Axis '{axis_name}' is a {role} axis; only structural axes can be selected ({hint})."
             )
+        size = self.value.shape[axis_pos]
+        if not -size <= index < size:
+            raise IndexError(
+                f"Selection [{axis_name}={index}] is out of range: axis '{axis_name}' has "
+                f"{size} position(s), so the index must be in [{-size}, {size - 1}]."
+            )
         new_value = torch.select(self.value, dim=axis_pos, index=index)
         new_axes  = [d for d in self.axes if d.name != axis_name]
         return Tensor(

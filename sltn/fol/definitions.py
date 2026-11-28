@@ -4,8 +4,8 @@ sltn.fol.definitions — Syntactic definition expansion for the parse pipeline.
 A :class:`~sltn.signature.Definition` is a named macro declared via
 :meth:`Signature.define`.  This module provides :func:`_expand_definitions`,
 which walks the raw AST produced by the parser and substitutes every
-definition call with the corresponding body — performing capture-avoiding
-renaming of structural-axis aliases as needed.
+definition call with the corresponding body, renaming body quantifiers that
+would capture an individual variable of the arguments.
 """
 from __future__ import annotations
 
@@ -29,40 +29,6 @@ from sltn.parse.tokenizer import _base_name_of
 
 
 # Definition expansion
-
-def _build_numbered_alias_subst(
-    param_names: list[str],
-    args: list[Any],
-    declared: set[str] = frozenset(),
-) -> dict[str, Any]:
-    """Build a substitution dict that also maps numbered aliases.
-
-    For each formal parameter ``P`` bound to argument ``a``:
-
-    * If ``a`` is a ``_NameTerm("X")``, then ``"P1"`` → ``_NameTerm("X1")``,
-      ``"P2"`` → ``_NameTerm("X2")``, etc.
-    * Otherwise (constant, complex term), ``"P1"`` … ``"P9"`` → ``a``.
-
-    Names in *declared* are never treated as aliases.
-
-    The numbered aliases produce *different* variable names so that
-    ``U * U1`` in a definition body creates a cross-product rather than
-    an element-wise product.
-    """
-    subst: dict[str, Any] = dict(zip(param_names, args, strict=True))
-    aliases: dict[str, Any] = {}
-    for param, arg in subst.items():
-        for n in range(1, 10):
-            alias = f"{param}{n}"
-            if alias not in subst and alias not in declared:
-                if isinstance(arg, _NameTerm):
-                    arg_name = arg.symbol if isinstance(arg.symbol, str) else arg.symbol.name
-                    aliases[alias] = _NameTerm(arg_name + str(n))
-                else:
-                    aliases[alias] = arg
-    subst.update(aliases)
-    return subst
-
 
 def _child_nodes(n: Any) -> list[Any]:
     """Return the direct AST children of *n*, for generic recursive tree walks."""
@@ -99,48 +65,6 @@ def _walk_ast(node: Any, visit: Callable[[Any], None]) -> None:
         _walk_ast(child, visit)
 
 
-def _term_axis_annotations_for_subst(arg: Any) -> list[str] | None:
-    """Structural axis names supplied on a call-site parameter (``x[s1]`` syntax)."""
-    match arg:
-        case _NameTerm() if arg.axis_annotations:
-            return list(arg.axis_annotations)
-        case Variable() if arg.axis_annotations:
-            return list(arg.axis_annotations)
-        case _:
-            return None
-
-
-def _collect_param_axis_annotation_variants(node: Any, pname: str) -> list[tuple[str, ...]]:
-    """All axis-annotation tuples used for definition parameter *pname* in *node*."""
-    found: list[tuple[str, ...]] = []
-
-    def on_node(n: Any) -> None:
-        if isinstance(n, (_NameTerm, Variable, Constant)) and n.name == pname and n.axis_annotations:
-            found.append(tuple(n.axis_annotations))
-
-    _walk_ast(node, on_node)
-    return found
-
-
-def _param_axis_canonical_for_definition(defn: Any, body_ast: Any) -> dict[str, tuple[str, ...]]:
-    """Pick a canonical axis template per definition parameter (lexicographic min of variants).
-
-    When a body uses ``X[s, d]`` and ``X[s1, d]``, expansion must instantiate the call
-    argument separately for each occurrence — see :func:`_substitute` with
-    *param_axis_canonical*.
-    """
-    out: dict[str, tuple[str, ...]] = {}
-    for pname in defn.params:
-        variants = _collect_param_axis_annotation_variants(body_ast, pname)
-        if not variants:
-            continue
-        lens = {len(v) for v in variants}
-        if len(lens) != 1:
-            continue
-        out[pname] = min(variants)
-    return out
-
-
 def _collect_all_structural_axis_strings(node: Any) -> set[str]:
     """Collect every structural axis name string appearing in *node*."""
     found: set[str] = set()
@@ -167,12 +91,12 @@ def _collect_all_structural_axis_strings(node: Any) -> set[str]:
     return found
 
 
-def _fresh_structural_axis(used: set[str]) -> str:
-    for i in range(2, 10_000):
-        cand = f"s{i}"
-        if cand not in used:
-            return cand
-    raise RuntimeError("Could not allocate a fresh structural axis name.")
+def _fresh_structural_axis(base: str, used: set[str]) -> str:
+    """A primed alias of *base* (``s1'``) not in *used*: it ranges over the same dimension."""
+    cand = base + "'"
+    while cand in used:
+        cand += "'"
+    return cand
 
 
 def _resolve_dst_clash_with_struct_quantifiers(repl: Any, dst: str) -> None:
@@ -186,7 +110,7 @@ def _resolve_dst_clash_with_struct_quantifiers(repl: Any, dst: str) -> None:
         for child in _child_nodes(n):
             visit(child)
         if isinstance(n, (Forall, Exists)) and dst in n.var_names:
-            fresh = _fresh_structural_axis(_collect_all_structural_axis_strings(repl))
+            fresh = _fresh_structural_axis(dst, _collect_all_structural_axis_strings(repl))
             n._var_groups = [[fresh if v == dst else v for v in group] for group in n._var_groups]
             _rename_structural_axes_inplace(n.formula, {dst: fresh})
             if n.guard is not None:
@@ -223,28 +147,6 @@ def _declared_names(sig: Any) -> set[str]:
     names = {n for n in (*sig.variables, *sig.structural_variables) if sig.alias_base(n) is None}
     return names | set(sig.constants) | set(sig.functions) | set(sig.predicates) \
         | set(sig.dimensions) | set(sig.structural_relations)
-
-
-def _definition_subst(
-    defn: Any, args: list[Any], canonical: dict[str, tuple[str, ...]], sig: Any,
-) -> dict[str, Any]:
-    """Build substitution for a definition call, including structural-axis renames.
-
-    When the template body uses ``X[s, …]`` but the call site supplies ``x[s1, …]``,
-    the axis names of the canonical template (``s``) are mapped to the call-site ones
-    (``s1``), so annotations and selections in the body follow the call.
-    """
-    subst = _build_numbered_alias_subst(defn.params, args, _declared_names(sig))
-
-    for pname, arg in zip(defn.params, args, strict=True):
-        actual_axes = _term_axis_annotations_for_subst(arg)
-        formal_axes = canonical.get(pname)
-        if not actual_axes or formal_axes is None or len(formal_axes) != len(actual_axes):
-            continue
-        for fa, aa in zip(formal_axes, actual_axes, strict=True):
-            if fa != aa:
-                subst[fa] = _NameTerm(aa)
-    return subst
 
 
 def _substitute_axis_name(name: str, subst: dict[str, Any]) -> str:
@@ -287,51 +189,35 @@ def _substitute(
     node: Any,
     subst: dict[str, Any],
     *,
-    param_axis_canonical: dict[str, tuple[str, ...]] | None = None,
+    sig: Any,
     avoid: frozenset[str] = frozenset(),
 ) -> Any:
     """Syntactically substitute symbol names from *subst* in a formula/term AST.
 
-    Replaces every symbol reference whose logical name is a key in *subst* with
-    ``subst[name]``.  Structural axis name strings in annotations and selections are
-    also substituted via :func:`_substitute_axis_name`.  Used to instantiate a
-    definition body with actual call-site arguments.
+    Replaces every symbol reference whose logical name is a key in *subst* with a
+    copy of ``subst[name]``; structural axis names that are keys (parameters bound
+    to structural variables) are substituted too. Used to instantiate a definition
+    body with the call-site arguments.
 
-    A leaf replacement (``x`` or ``x[t]``) takes the body's annotations, substituted,
-    so ``X[s1]`` with ``s → t`` gives ``x[s1]`` and ``X[s]`` gives ``x[t]``.
-    *param_axis_canonical* maps parameter names to their canonical axis tuple; it is
-    used to rename the axes of compound replacements (e.g. ``g(x)[s]``).
+    An annotation in the body names the axes of the argument there: ``a[s]`` with
+    ``a`` bound to ``x[t]`` gives ``x[s]``, and with ``a`` bound to ``sm(x[t])[t]``
+    gives ``sm(x[s])[s]`` (see :func:`_annotate_argument`). A bare ``a`` keeps the
+    argument as written.
 
     *avoid* holds individual variable names free in the arguments: a quantifier in the
     body binding one of them is renamed (``y`` → ``y'``) so the argument isn't captured.
     """
     def sub(n: Any, s: dict[str, Any] = subst) -> Any:
-        return _substitute(n, s, param_axis_canonical=param_axis_canonical, avoid=avoid)
+        return _substitute(n, s, sig=sig, avoid=avoid)
 
     match node:
         case _NameTerm() | Variable() | Constant() | StructuralVariable():
-            name = node.name
-            if name not in subst:
+            if node.name not in subst:
                 return node
-            repl = subst[name]
-            if not (isinstance(node, (_NameTerm, Variable, Constant)) and node.axis_annotations):
+            repl = copy.deepcopy(subst[node.name])
+            if isinstance(node, StructuralVariable) or not node.axis_annotations:
                 return repl
-            ann = tuple(node.axis_annotations)
-            if isinstance(repl, (_NameTerm, Variable, Constant, StructuralVariable)):
-                own = getattr(repl, "axis_annotations", None)
-                if not own or len(own) == len(ann):
-                    repl = copy.deepcopy(repl)
-                    repl.axis_annotations = [_substitute_axis_name(a, subst) for a in ann]
-                return repl
-            canon = (param_axis_canonical or {}).get(name)
-            if canon is not None and len(canon) == len(ann):
-                mapping = {c: a for c, a in zip(canon, ann, strict=True) if c != a}
-                if mapping:
-                    repl = copy.deepcopy(repl)
-                    for dst in set(mapping.values()):
-                        _resolve_dst_clash_with_struct_quantifiers(repl, dst)
-                    _rename_structural_axes_inplace(repl, mapping)
-            return repl
+            return _annotate_argument(repl, [_substitute_axis_name(a, subst) for a in node.axis_annotations], sig)
 
         case _CallTerm():
             new_output_axes = (
@@ -537,6 +423,53 @@ def _is_individual(name: str, sig: Any) -> bool:
     return name in sig.variables or _base_name_of(name) in sig.variables
 
 
+def _annotate_argument(arg: Any, axes: list[str], sig: Any) -> Any:
+    """*arg* with its structural axes named *axes*, as the body's ``a[axes]`` requires.
+
+    A name (``x`` or ``x[t]``) takes the annotation directly. A compound argument has
+    each of its free axes renamed to the annotation over the same dimension; a
+    dimension with no free axis, or with several, is an error.
+    """
+    if isinstance(arg, (_NameTerm, Variable, Constant, StructuralVariable)):
+        arg.axis_annotations = list(axes)
+        return arg
+    free = _axis_names(arg, sig)
+    mapping: dict[str, str] = {}
+    for axis in axes:
+        dim = _axis_dimension_name(axis, sig)
+        over_dim = sorted(f for f in free if _axis_dimension_name(f, sig) == dim)
+        if len(over_dim) != 1 or over_dim[0] in mapping:
+            raise ValueError(
+                f"Cannot name an axis of '{arg}' '{axis}': it has {len(over_dim)} free "
+                f"axis/axes over dimension '{dim}' ({over_dim}), so the annotation is ambiguous."
+            )
+        mapping[over_dim[0]] = axis
+    mapping = {old: new for old, new in mapping.items() if old != new}
+    for new in set(mapping.values()):
+        _resolve_dst_clash_with_struct_quantifiers(arg, new)
+    _rename_structural_axes_inplace(arg, mapping)
+    return arg
+
+
+def _parameter_subst(sym_name: str, defn: Any, args: list[Any], body_ast: Any, sig: Any) -> dict[str, Any]:
+    """Map each parameter to its argument, and each alias of a parameter in the body
+    (``U1``, ``U'`` for ``U``) to the same alias of a variable argument (``x1``, ``x'``)."""
+    subst: dict[str, Any] = dict(zip(defn.params, args, strict=True))
+    declared = _declared_names(sig)
+    for name in _names_in(body_ast):
+        base = _base_name_of(name)
+        if name in subst or base not in defn.params or name in declared:
+            continue
+        arg = subst[base]
+        if not isinstance(arg, _NameTerm):
+            raise TypeError(
+                f"Definition '{sym_name}': its body uses '{name}', an alias of parameter "
+                f"'{base}', but the argument '{arg}' is not a variable and has no alias."
+            )
+        subst[name] = _NameTerm(arg.name + name[len(base):])
+    return subst
+
+
 def _body_is_term(output_sort: Any) -> bool:
     """Whether a definition with *output_sort* has a term body (a sort other than Bool)."""
     return output_sort is not None and output_sort.name != "Bool"
@@ -547,10 +480,9 @@ def _instantiate(sym_name: str, defn: Any, args: list[Any], axes: list[str] | No
     from sltn.parse.pipeline import parse_raw
     _validate_definition_call(sym_name, defn, args, sig)
     body_ast = parse_raw(defn.body, sig, "term" if _body_is_term(defn.output_sort) else "any")
-    pac = _param_axis_canonical_for_definition(defn, body_ast)
-    subst = _definition_subst(defn, args, pac, sig)
+    subst = _parameter_subst(sym_name, defn, args, body_ast, sig)
     avoid = frozenset(n for a in args for n in _names_in(a) if _is_individual(n, sig))
-    expanded = _substitute(body_ast, subst, param_axis_canonical=pac, avoid=avoid)
+    expanded = _substitute(body_ast, subst, sig=sig, avoid=avoid)
     if axes is not None:
         _apply_call_axes(expanded, list(axes), sym_name)
     return expanded

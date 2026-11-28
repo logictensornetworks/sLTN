@@ -167,6 +167,37 @@ class Signature:
                 UserWarning, stacklevel=3,
             )
 
+    def _check_alias_names(self, name: str) -> None:
+        """Raise if declaring the variable *name* would clash with the alias convention.
+
+        ``x1``, ``x'`` … are aliases of a declared ``x``, so they can't be declared as
+        variables of their own, and ``x`` can't be declared once ``x1`` is.
+        """
+        declared = {n for store in (self._variables, self._structural_variables)
+                    for n in store if self.alias_base(n) is None}
+        base = _base_name_of(name)
+        if base != name and base in declared:
+            raise ValueError(
+                f"'{name}' is reserved as an alias of the variable '{base}' (aliases such as "
+                f"'{base}1' or \"{base}'\" are created on use). Choose a name of its own."
+            )
+        clashes = sorted(n for n in declared if n != name and _base_name_of(n) == name)
+        if clashes:
+            raise ValueError(
+                f"Cannot declare '{name}': {clashes} would become its aliases. "
+                f"Rename the variable(s) or choose another name."
+            )
+
+    def _forget_aliases(self, name: str) -> None:
+        """Before (re)declaring the variable *name*: it is no longer an alias, and its
+        aliases are dropped, to be registered again from the new declaration on use."""
+        for store, aliases in ((self._variables, self._variables_aliases),
+                               (self._structural_variables, self._structural_variables_aliases)):
+            aliases.pop(name, None)
+            for alias in [a for a, base in aliases.items() if base == name]:
+                del aliases[alias]
+                store.pop(alias, None)
+
     def sort(self, name: str) -> Sort:
         self._check_name(name, "sort")
         self._warn_if_redeclared(name, "sort")
@@ -206,7 +237,9 @@ class Signature:
         dims: Sequence[str | Dimension] | None = None,
     ) -> VariableSymbol:
         self._check_name(name, "variable")
+        self._check_alias_names(name)
         self._warn_if_redeclared(name, "variable")
+        self._forget_aliases(name)
         v = VariableSymbol(name=name, sort=self._resolve_sort(sort), dims=self._resolve_dims(dims))
         self._variables[name] = v
         return v
@@ -267,7 +300,9 @@ class Signature:
             )
         self._check_name(name, "structural variable")
         dim = self._resolve_dim(dimension)
+        self._check_alias_names(name)
         self._warn_if_redeclared(name, "structural variable")
+        self._forget_aliases(name)
         sv = StructuralVariableSymbol(name=name, dimension=dim)
         self._structural_variables[name] = sv
         return sv

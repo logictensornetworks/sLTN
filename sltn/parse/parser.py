@@ -34,6 +34,7 @@ from sltn.fol.formula import (
     And, Or, Not, Implies, Equivalent, Forall, Exists,
     AtomicFormula, Formula, KB, FormulaAxisSelect, TermFormula,
 )
+from sltn.fol.definitions import _body_is_term
 from sltn.fol.term import TermAxisSelect, _CallTerm, _NameTerm, Term
 from sltn.parse.tokenizer import Token, tokenize
 
@@ -294,7 +295,7 @@ def signature_tables(sig: Any) -> tuple[InfixTable, set[str]]:
     infix |= {n: "fn" for n, s in sig.functions.items() if s.infix}
     functions = set(sig.functions)
     for name, d in sig.definitions.items():
-        is_fn = d.output_sort is not None and d.output_sort.name != "Bool"
+        is_fn = _body_is_term(d.output_sort)
         if is_fn:
             functions.add(name)
         if d.infix:

@@ -135,11 +135,9 @@ def test_define_multiple_numbered_aliases_chain():
 # Structural-axis capture avoidance
 # ---------------------------------------------------------------------------
 
-def test_define_call_site_axis_alias_does_not_corrupt_definition_body():
-    """Calling with a renamed structural axis (`x[s1]` instead of `x[s]`) must
-    rewrite the definition's internal axis tags consistently rather than
-    leaving the original ``s`` tag dangling.
-    """
+def test_body_annotation_names_the_argument_axis():
+    """The body's ``X[s]`` names the axis of the argument, whatever the call site wrote:
+    ``Wrap(x[s1])`` is ``Emb(x[s])[d]``."""
     sig = Signature("s")
     Tok = sig.sort("Tok")
     s = sig.dimension("S")
@@ -153,7 +151,7 @@ def test_define_call_site_axis_alias_does_not_corrupt_definition_body():
     phi = sig.parse("Wrap(x[s1])")
     assert isinstance(phi, AtomicFormula)
     assert phi.structural_axes == ["d"]
-    assert phi.free_structural_variables == {"s1", "d"}
+    assert phi.free_structural_variables == {"s", "d"}
 
 
 def test_struct_binder_clash_renames_nested_binders_apart():
@@ -211,3 +209,103 @@ def test_define_warns_about_an_unused_parameter():
     sig = _body_check_sig()
     with pytest.warns(UserWarning, match=r"parameter\(s\) \['b'\] do not occur"):
         sig.define("D", ["a", "b"], "P(a)")
+
+
+# ---------------------------------------------------------------------------
+# A defined symbol has the denotation of the formula written out by hand.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name, params, body, use, by_hand", [
+    ("Both", ["a"], "P(a) & Q(a)", "Both(u) or Both(c)", "(P(u) & Q(u)) or (P(c) & Q(c))"),
+    ("Imp", ["a", "b"], "P(a) -> Q(b)", "Imp(u, c) & Imp(c, u)", "(P(u) -> Q(c)) & (P(c) -> Q(u))"),
+    ("Ex", ["a"], "exists u: R(a, u)", "forall u: Ex(u)", "forall u: exists u1: R(u, u1)"),
+    ("Cap", ["phi"], "forall v: (phi & P(v))", "Cap(Q(v))", "forall v1: (Q(v) & P(v1))"),
+    ("Swap", ["a", "b"], "R(b, a)", "Swap(u, v) & Swap(v, u)", "R(v, u) & R(u, v)"),
+    ("Twice", ["a"], "f(f(a))", "P(Twice(Twice(u)))", "P(f(f(f(f(u)))))"),
+    ("Always", ["phi"], "forall d: phi", "Always(P(x[d]))", "forall d: P(x[d])"),
+    ("FNext", ["a"], "forall e | nx(d, e): P(a[e])", "forall d: FNext(x)", "forall d: forall e | nx(d, e): P(x[e])"),
+    ("Sel", ["phi"], "phi[d=0]", "Sel(P(x[d]) & Q(x[d]))", "(P(x[d]) & Q(x[d]))[d=0]"),
+])
+def test_definition_matches_hand_expansion(name, params, body, use, by_hand):
+    import torch
+    from sltn import Interpretation, Type
+    torch.manual_seed(0)
+    sig = Signature("by_hand")
+    sig.sort("S")
+    sig.dimension("T")
+    for n in ["d", "e"]:
+        sig.structural_variable(n, "T")
+    sig.variable("x", "S", dims=["T"])
+    sig.variable("u", "S")
+    sig.variable("v", "S")
+    sig.constant("c", "S")
+    sig.predicate("P", ["S"])
+    sig.predicate("Q", ["S"])
+    sig.predicate("R", ["S", "S"])
+    sig.function("f", ["S"], "S")
+    sig.structural_relation("nx", ["T", "T"])
+    sig.define(name, params, body)
+
+    interp = Interpretation(sig)
+    interp["S"] = Type("R1", shape=(1,))
+    interp["x"], interp["u"], interp["v"], interp["c"] = (
+        torch.rand(3, 4, 1), torch.rand(3, 1), torch.rand(2, 1), torch.rand(1))
+    interp["P"] = lambda a: torch.sigmoid(3 * a - 1)
+    interp["Q"] = lambda a: torch.sigmoid(1 - 2 * a)
+    interp["R"] = lambda a, b: torch.sigmoid(3 * (a - b))
+    interp["f"] = lambda a: 1 - a
+    days = torch.arange(4)
+    interp["nx"] = (days.unsqueeze(1) + 1 == days.unsqueeze(0)).float()
+
+    a, b = interp(use), interp(by_hand)
+    assert a.axis_names == b.axis_names
+    assert torch.allclose(a.value, b.value)
+
+
+# ---------------------------------------------------------------------------
+# Annotations on arguments (option A: the body's annotation names the axis)
+# ---------------------------------------------------------------------------
+
+def _axis_sig():
+    sig = Signature("axes")
+    sig.sort("S")
+    sig.dimension("T")
+    sig.structural_variable("t", "T")
+    sig.variable("x", "S", dims=["T"])
+    sig.variable("y", "S", dims=["T"])
+    sig.predicate("P", ["S"])
+    sig.predicate("Q", ["S"])
+    sig.function("sm", ["S"], "S", input_dims=["T"], output_dims=["T"])
+    sig.structural_relation("nx", ["T", "T"])
+    return sig
+
+
+def test_call_site_axis_is_not_captured_by_a_body_quantifier():
+    sig = _axis_sig()
+    sig.define("Some", ["a"], "exists t1: (P(a[t1]) & Q(y[t]))")
+    assert repr(sig.parse("Some(x[t])")) == repr(sig.parse("exists t1: (P(x[t1]) & Q(y[t]))"))
+
+
+def test_body_annotation_applies_to_a_compound_argument():
+    sig = _axis_sig()
+    sig.define("NextOf", ["a"], "forall t1 | nx(t, t1): P(a[t1])")
+    phi = sig.parse("NextOf(sm(x[t])[t])")
+    assert repr(phi) == repr(sig.parse("forall t1 | nx(t, t1): P(sm(x[t1])[t1])"))
+
+
+def test_alias_of_a_parameter_follows_the_alias_rules():
+    sig = _axis_sig()
+    sig.variable("u", "S")
+    sig.predicate("R", ["S", "S"])
+    sig.define("Cross", ["U"], "R(U, U') & R(U, U12)")
+    assert repr(sig.parse("Cross(u)")) == repr(sig.parse("R(u, u') & R(u, u12)"))
+
+
+def test_alias_of_a_parameter_needs_a_variable_argument():
+    sig = _axis_sig()
+    sig.variable("u", "S")
+    sig.predicate("R", ["S", "S"])
+    sig.function("f", ["S"], "S")
+    sig.define("Cross", ["U"], "R(U, U1)")
+    with pytest.raises(TypeError, match="alias of parameter 'U'"):
+        sig.parse("Cross(f(u))")

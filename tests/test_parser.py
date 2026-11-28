@@ -112,3 +112,73 @@ def test_narrow_quantifier_scope_warns(sig):
 def test_empty_annotation_is_an_error(sig):
     with pytest.raises(ValueError):
         sig.parse("A(y[])")
+
+
+# ---------------------------------------------------------------------------
+# Round trip: printing a parsed formula and parsing it again changes nothing.
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def round_trip_interp():
+    import torch
+    import sltn
+    torch.manual_seed(0)
+    sig = sltn.Signature("round_trip")
+    sig.sort("S")
+    sig.dimension("T")
+    for name in ["d", "e"]:
+        sig.structural_variable(name, "T")
+    sig.variable("x", "S", dims=["T"])
+    sig.variable("u", "S")
+    sig.variable("v", "S")
+    sig.constant("c", "S")
+    sig.predicate("P", ["S"])
+    sig.predicate("Q", ["S"])
+    sig.predicate("R", ["S", "S"])
+    sig.function("+", ["S", "S"], "S", infix=True)
+    sig.predicate("<", ["S", "S"], infix=True)
+    sig.predicate("Rise", ["S"], input_dims=["T"], output_dims=["T"])
+    sig.structural_relation("nx", ["T", "T"])
+
+    interp = sltn.Interpretation(sig)
+    interp["S"] = sltn.Type("R1", shape=(1,))
+    interp["x"], interp["u"], interp["v"], interp["c"] = (
+        torch.rand(3, 4, 1), torch.rand(3, 1), torch.rand(2, 1), torch.rand(1))
+    interp["P"] = lambda a: torch.sigmoid(3 * a - 1)
+    interp["Q"] = lambda a: torch.sigmoid(1 - 2 * a)
+    interp["R"] = lambda a, b: torch.sigmoid(3 * (a - b))
+    interp["+"] = lambda a, b: (a + b) / 2
+    interp["<"] = lambda a, b: torch.sigmoid(4 * (b - a))
+    interp["Rise"] = lambda a: torch.sigmoid(a - a.roll(1, 1))
+    days = torch.arange(4)
+    interp["nx"] = (days.unsqueeze(1) + 1 == days.unsqueeze(0)).float()
+    return sig, interp
+
+
+@pytest.mark.filterwarnings("ignore:.*occur both quantified and free")  # narrow scope on purpose
+@pytest.mark.parametrize("formula", [
+    "P(u) & Q(u) or P(u)",
+    "P(u) -> Q(u) -> P(u)",
+    "not P(u) & Q(u)",
+    "(P(u) <-> Q(u)) <-> P(u)",
+    "forall u: P(u) -> Q(u)",
+    "exists u: forall v: R(u, v)",
+    "forall u, u1: R(u, u1)",
+    "forall u | P(u): Q(u) & P(u)",
+    "c + u < u + c & P(u)",
+    "u + c + u < c",
+    "forall d, e | nx(d, e): (P(x[d]) -> P(x[e]))",
+    "Rise(x[d])[e] & P(x[d])",
+    "(P(x[d]) & Q(x[e]))[d=-1][e=0]",
+    "{ forall u: P(u), exists u: Q(u) }",
+])
+def test_parse_round_trip_keeps_formula_and_denotation(round_trip_interp, formula):
+    """parse(repr(phi)) prints as phi and has the same denotation."""
+    import torch
+    sig, interp = round_trip_interp
+    phi = sig.parse(formula)
+    again = sig.parse(repr(phi))
+    assert repr(again) == repr(phi)
+    a, b = interp(phi), interp(again)
+    assert a.axis_names == b.axis_names
+    assert torch.allclose(a.value, b.value)

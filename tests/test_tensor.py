@@ -364,3 +364,13 @@ def test_type_is_hashable_and_equality_includes_the_name():
     assert Bool == Type("Bool", (1,), axis_names=["bool"])
     assert hash(Bool) == hash(Type("Bool", (1,), axis_names=["bool"]))
     assert len({Bool, Real, Type("Bool", (1,), axis_names=["bool"])}) == 2
+
+
+def test_selection_out_of_range_names_the_axis():
+    import pytest
+    import torch
+    from sltn.interpretation.core import Axis, Tensor
+    t = Tensor(torch.zeros(2, 4, 1), [Axis("x", "variable"), Axis("d", "structural"), Axis("bool", "domain")])
+    assert t.select("d", -4).value.shape == (2, 1)
+    with pytest.raises(IndexError, match=r"\[d=4\] is out of range: axis 'd' has 4 position"):
+        t.select("d", 4)
