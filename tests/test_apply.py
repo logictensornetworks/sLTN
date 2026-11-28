@@ -33,25 +33,24 @@ def test_apply_sat_agg_requires_at_least_one_formula():
         apply_sat_agg(fuzzy_ops.AggregPMean(p=2.0))
 
 
-def test_apply_sat_agg_aggregates_clause_means():
-    f1 = _bool_tensor([0.2, 0.8])
-    f2 = _bool_tensor([0.6], var_name="y")
+def _closed_clause(value: float) -> Tensor:
+    """A closed clause: a single truth degree on the Bool domain axis."""
+    return Tensor(value=torch.tensor([value]), axes=[Axis("bool", "domain")], domain_type=Bool)
 
+
+def test_apply_sat_agg_aggregates_clause_values():
+    f1, f2 = _closed_clause(0.2), _closed_clause(0.6)
     agg_op = fuzzy_ops.AggregPMean(p=1.0, stable=False)
     result = apply_sat_agg(agg_op, f1, f2)
 
-    expected = agg_op(torch.stack([f1.value.mean(), f2.value.mean()]), dim=0)
     assert result.value.shape == (1,)
-    assert torch.allclose(result.value, expected.unsqueeze(0))
+    assert torch.allclose(result.value, torch.tensor([0.4]))
     assert result.domain_type is Bool
 
 
-def test_apply_sat_agg_single_formula_matches_its_own_mean():
-    f1 = _bool_tensor([0.3, 0.7, 0.5])
-    agg_op = fuzzy_ops.AggregMin()
-
-    result = apply_sat_agg(agg_op, f1)
-    assert torch.allclose(result.value, f1.value.mean().unsqueeze(0))
+def test_apply_sat_agg_rejects_open_clauses():
+    with pytest.raises(ValueError, match="closed clauses"):
+        apply_sat_agg(fuzzy_ops.AggregMin(), _bool_tensor([0.3, 0.7]))
 
 
 # ---------------------------------------------------------------------------

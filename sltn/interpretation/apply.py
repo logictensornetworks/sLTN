@@ -135,7 +135,13 @@ def apply_sat_agg(agg_op: AggregationOperator, *formulas: Tensor) -> Tensor:
     """Aggregate KB clause results into a single scalar loss value."""
     if not formulas:
         raise ValueError("apply_sat_agg requires at least one formula.")
-    stacked = torch.stack([f.value.mean() for f in formulas])
+    open_clauses = [f.axis_names for f in formulas if f.free_variables or f.free_structural_variables]
+    if open_clauses:
+        raise ValueError(
+            f"apply_sat_agg aggregates closed clauses, without free variables; "
+            f"got clauses with axes {open_clauses}."
+        )
+    stacked = torch.stack([f.value.reshape(()) for f in formulas])
     result  = agg_op(stacked, dim=0)
     return Tensor(
         value=result.unsqueeze(0),

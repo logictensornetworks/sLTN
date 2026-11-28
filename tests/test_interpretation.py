@@ -756,3 +756,24 @@ def test_validate_type_constraint_modes():
     assert interp.copy().validate_type_constraint == "all"
     with pytest.raises(ValueError, match="must be one of"):
         interp.validate_type_constraint = "none"
+
+
+def test_list_of_expressions_is_evaluated_once_with_shared_groundings():
+    """interp([...]) returns one denotation per expression and applies a shared grounding once."""
+    sig = Signature("list_eval")
+    sig.sort("S")
+    sig.variable("x", "S")
+    sig.predicate("P", ["S"])
+    calls = []
+
+    def p(a):
+        calls.append(1)
+        return torch.sigmoid(a)
+
+    interp = Interpretation(sig, S=Type("R1", shape=(1,)), x=torch.rand(4, 1), P=p)
+    forall, exists, atom = interp(["forall x: P(x)", sig.parse("exists x: P(x)"), "P(x)"])
+
+    assert len(calls) == 1
+    assert torch.allclose(forall.value, interp("forall x: P(x)").value)
+    assert torch.allclose(exists.value, interp("exists x: P(x)").value)
+    assert atom.axis_names == ["x", "bool"]

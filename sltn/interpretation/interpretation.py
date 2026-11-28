@@ -380,7 +380,12 @@ class Interpretation(torch.nn.Module):
             # Nodes that contain connectives have a different value inside a guard;
             # atoms and terms don't, so a network used in a guard and a body runs once.
             in_guard = self._in_guard and isinstance(node, _GUARD_DEPENDENT)
-            key = (node_repr, frozenset((k, id(v)) for k, v in asgn.items()), in_guard)
+            # Leave out assignment entries that hold the variable's own grounding:
+            # P(x) under 'forall x' then shares its cache entry with a free P(x).
+            # Entries that differ (e.g. the pairs of 'forall (x, y)') stay in the key.
+            defaults = self._eval_vars or {}
+            bound = frozenset((k, id(v)) for k, v in asgn.items() if defaults.get(k) is not v)
+            key = (node_repr, bound, in_guard)
             if key in cache:
                 return cache[key][0]
         out = self._eval_node(node, asgn)
@@ -527,48 +532,49 @@ class Interpretation(torch.nn.Module):
             axes = _var_axis_names([assignment[v] for v in node.var_names if v in assignment])
         return apply_quantifier(agg_op, formula_result, axes, mask=guard_result, quantifier=quantifier)
 
-    def forward(self, target: Any) -> Tensor | Any:
+    def forward(self, target: Any) -> Tensor | list[Tensor] | Any:
         """Evaluate *target* under this interpretation (called as ``interp(target)``).
 
         *target* may be a string formula, a :class:`~sltn.fol.formula.Formula`,
-        a :class:`~sltn.fol.term.Term`, a :class:`~sltn.signature.symbols.Symbol`,
-        or a :class:`~sltn.interpretation.core.tensor.Tensor` (pass-through).
+        a :class:`~sltn.fol.term.Term`, a :class:`~sltn.signature.symbols.Symbol`
+        (returns its grounding), or a :class:`~sltn.interpretation.core.tensor.Tensor`
+        (pass-through).
+
+        A list or tuple of formulas, terms or strings returns the list of their
+        denotations, computed in one evaluation: a grounding applied to the same
+        arguments in several of them runs once (e.g. the clauses of a KB).
+
         To evaluate at one position of a structural axis, select it in the
         formula (``"(φ)[t=0]"``) or call ``.select("t", 0)`` on the result.
         """
-
-        # String: parse via the signature, then re-enter.
-        if isinstance(target, str):
-            target = self.signature.parse(target)
-            return self(target)
-
-        # annotated sltn.Tensor: pass-through.
+        if isinstance(target, (list, tuple)):
+            return self._denotations(list(target))
         if isinstance(target, Tensor):
             return target
-
-        # Symbol: return raw grounding.
         if isinstance(target, Symbol):
             return self[target]
+        return self._denotations([target])[0]
 
-        if not isinstance(target, (Term, Formula)):
-            raise TypeError(
-                f"interp() expects a Formula, Term, Symbol, or annotated sltn.Tensor; "
-                f"got {type(target).__name__}."
-            )
-
-        # For Formulas, check for unbound free variables before evaluating.
-        if isinstance(target, Formula):
+    def _denotations(self, targets: list[Any]) -> list[Tensor]:
+        """Denotations of formulas, terms or strings, sharing one sub-formula cache."""
+        targets = [self.signature.parse(t) if isinstance(t, str) else t for t in targets]
+        for target in targets:
+            if not isinstance(target, (Term, Formula)):
+                raise TypeError(
+                    f"interp() expects a Formula, Term, string, Symbol or annotated sltn.Tensor, "
+                    f"or a list of formulas, terms or strings; got {type(target).__name__}."
+                )
             missing = {v for v in target.free_variables if not self._has_grounding(v)}
             if missing:
                 raise ValueError(
-                    f"Formula has free variables {sorted(missing)} not bound in this "
+                    f"'{target}' has free variables {sorted(missing)} not bound in this "
                     f"Interpretation. Use 'interp[var] = tensor' to ground them."
                 )
 
         if self.use_cache:
             self._eval_cache, self._eval_vars = {}, {}
         try:
-            return self._eval(target, {})
+            return [self._eval(target, {}) for target in targets]
         finally:
             self._eval_cache = self._eval_vars = None
 

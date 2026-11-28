@@ -330,3 +330,33 @@ def test_kb_backward_torchjd_aggregator_without_torchjd_raises(simple_kb, monkey
     opt = torch.optim.SGD([torch.zeros(1, requires_grad=True)], lr=0.1)
     with pytest.raises(ImportError, match="needs torchjd"):
         kb_backward(opt, interp, kb_dict, aggregator="upgrad")
+
+
+def test_kb_backward_applies_a_shared_grounding_once():
+    """A network used by several clauses on the same arguments runs once per step."""
+    sig = Signature("shared")
+    sig.sort("S")
+    sig.variable("x", "S")
+    sig.predicate("P", ["S"])
+    calls = []
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = nn.Linear(1, 1)
+
+        def forward(self, a):
+            calls.append(1)
+            return torch.sigmoid(self.lin(a))
+
+    interp = Interpretation(sig)
+    interp["S"] = Type("R1", shape=(1,))
+    interp["x"] = torch.rand(5, 1)
+    interp["P"] = Net()
+    kb_dict = kb_describe(sig.parse("{forall x: P(x), exists x: P(x), forall x: (P(x) -> P(x))}"), verbose=False)
+    opt = torch.optim.SGD(interp.parameters(), lr=0.1)
+
+    kb_backward(opt, interp, kb_dict)
+    assert len(calls) == 1
+    kb_eval(interp, kb_dict)
+    assert len(calls) == 2

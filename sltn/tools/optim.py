@@ -28,8 +28,9 @@ backpropagates the gradient.  Two modes are supported:
         clauses.
 
     ``"upgrad"``
-        *Uncertainty-weighted Projected Gradient.*  More conservative than
-        MGDA when objectives strongly conflict.
+        *Unconflicting Projection of Gradients* (UPGrad).  Projects the
+        gradient onto the dual cone of the per-clause gradients, so that the
+        update does not increase the loss of any clause.
 
     ``"config"``
         *Conflict-Free Inverse Gradient* (ConFIG).  Scales combined gradient
@@ -141,12 +142,12 @@ def _check_untrained_parameters(optimizer: torch.optim.Optimizer, interp: Interp
         )
 
 
-def kb_describe(formulas) -> OrderedDict[str, Formula]:
-    """Create and display a labelled KB mapping short names to formulas.
+def kb_describe(formulas, verbose: bool = True) -> OrderedDict[str, Formula]:
+    """Create a labelled KB mapping short names to formulas.
 
-    Prints a human-readable description (for logging), then returns the
-    ``φ_0``, ``φ_1``, … mapping as an OrderedDict. Pass this dict to
-    :func:`kb_backward` and :func:`kb_eval`.
+    Returns the ``φ_0``, ``φ_1``, … mapping as an OrderedDict, and prints it
+    when *verbose* is true. Pass this dict to :func:`kb_backward` and
+    :func:`kb_eval`.
     """
     clauses = _unpack_clauses(formulas)
     n = len(clauses)
@@ -156,7 +157,8 @@ def kb_describe(formulas) -> OrderedDict[str, Formula]:
     for i, c in enumerate(clauses):
         lines.append(f"  φ_{i}: {str(c)}")
         kb_dict[f"φ_{i}"] = c
-    print("\n".join(lines))
+    if verbose:
+        print("\n".join(lines))
     return kb_dict
 
 
@@ -184,9 +186,9 @@ def kb_eval(
     interp.eval()
     try:
         with torch.no_grad():
+            values = interp(list(formulas.values()))
             return OrderedDict(
-                (name, interp(phi).value.item())
-                for name, phi in formulas.items()
+                (name, v.value.item()) for name, v in zip(formulas, values, strict=True)
             )
     finally:
         interp.train(was_training)
@@ -202,7 +204,8 @@ def kb_backward(
 ) -> dict:
     """Backward pass for a knowledge base.
 
-    Evaluates all KB clauses in a **single forward pass**, then backpropagates
+    Evaluates all KB clauses in a **single forward pass**, in which a grounding
+    applied to the same arguments in several clauses runs once, then backpropagates
     into each parameter's ``.grad`` field: the gradient of ``1 - SatAgg`` by
     default, or a torchjd multi-objective combination of the per-clause gradients.  Call
     ``optimizer.step()`` immediately after.
@@ -269,7 +272,7 @@ def kb_backward(
     if not clause_list:
         raise ValueError("kb_backward needs at least one clause; the KB is empty.")
     num_clauses = len(clause_list)
-    sat_vals = torch.stack([interp(phi).value for phi in clause_list])
+    sat_vals = torch.stack([v.value.reshape(()) for v in interp(clause_list)])
     _check_untrained_parameters(optimizer, interp, sat_vals)
 
     clause_sats = OrderedDict(
