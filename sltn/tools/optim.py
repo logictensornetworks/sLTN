@@ -45,6 +45,8 @@ release; it is not implemented yet and currently raises ``NotImplementedError``.
 """
 from __future__ import annotations
 
+import warnings
+import weakref
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
@@ -119,26 +121,35 @@ def _graph_leaves(output: torch.Tensor) -> list[torch.Tensor]:
     return list(found.values())
 
 
+# Optimizers already checked by _check_untrained_parameters (the check runs once each).
+_CHECKED_OPTIMIZERS: weakref.WeakSet = weakref.WeakSet()
+
+
 def _check_untrained_parameters(optimizer: torch.optim.Optimizer, interp: Interpretation,
                                 output: torch.Tensor) -> None:
-    """Raise if *output* depends on trainable parameters that nothing will update.
+    """Warn, at the first call with *optimizer*, if *output* depends on trainable
+    parameters that neither the optimizer nor the interpretation holds.
 
-    A network used inside a lambda is not registered in the interpretation, so
-    an optimizer built from ``interp.parameters()`` would silently never train it.
-    Registered parameters left out of the optimizer are a visible choice (training
-    part of the KB) and are allowed.
+    A network used inside a lambda is not registered in the interpretation, so an
+    optimizer built from ``interp.parameters()`` would silently never train it. The
+    parameters may also be trained by another optimizer, hence a warning, not an error.
     """
+    if optimizer in _CHECKED_OPTIMIZERS:
+        return
+    _CHECKED_OPTIMIZERS.add(optimizer)
     known = {id(p) for group in optimizer.param_groups for p in group["params"]}
     known |= {id(p) for p in interp.parameters()}
     missing = [p for p in _graph_leaves(output) if id(p) not in known]
     if missing:
         shapes = [list(p.shape) for p in missing]
-        raise ValueError(
+        warnings.warn(
             f"kb_backward: the KB depends on {len(missing)} trainable parameter(s) that are "
-            f"neither in the optimizer nor in the interpretation, of shapes {shapes}. "
-            "A network used inside a lambda "
-            "is not registered in the interpretation: wrap it in an nn.Module. Otherwise, add "
-            "these parameters to the optimizer, or freeze them with requires_grad_(False)."
+            f"neither in the optimizer nor in the interpretation, of shapes {shapes}, and "
+            "this optimizer will not update them. A network used inside a lambda is not "
+            "registered in the interpretation: wrap it in an nn.Module. If they are trained "
+            "by another optimizer, or frozen on purpose, ignore this warning (or set "
+            "requires_grad_(False)).",
+            UserWarning, stacklevel=3,
         )
 
 
@@ -263,10 +274,14 @@ def kb_backward(
         If the KB is empty.
     ImportError
         If a torchjd aggregator is requested and torchjd is not installed.
-    ValueError
-        If the KB depends on trainable parameters that are neither in the
-        optimizer nor in the interpretation (e.g. a network used inside a
-        lambda), since nothing would train them.  Raised before any backward.
+
+    Warns
+    -----
+    UserWarning
+        At the first call with *optimizer*, if the KB depends on trainable
+        parameters that are neither in the optimizer nor in the interpretation
+        (e.g. a network used inside a lambda), since this optimizer will not
+        train them.
     """
     clause_list = list(formulas.values())
     if not clause_list:

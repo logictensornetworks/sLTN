@@ -1,5 +1,6 @@
 """Tests for kb_backward, kb_eval, and kb_describe."""
 import importlib.util
+import warnings
 import sys
 
 import pytest
@@ -240,8 +241,8 @@ def test_kb_backward_with_min_max_satagg_on_several_clauses(make_logic):
 # Trainable parameters outside the optimizer
 # ---------------------------------------------------------------------------
 # A network captured inside a plain lambda is not registered on the
-# Interpretation, so kb_backward verifies that every trainable leaf receiving
-# gradients from the KB is either registered or explicitly managed by the optimizer.
+# Interpretation, so kb_backward warns, once per optimizer, about trainable leaves
+# receiving gradients from the KB that are neither registered nor in the optimizer.
 
 def _lambda_kb():
     sig = Signature("unregistered")
@@ -262,26 +263,29 @@ _AGGREGATORS = [None, pytest.param("upgrad", marks=pytest.mark.skipif(
 
 
 @pytest.mark.parametrize("aggregator", _AGGREGATORS)
-def test_kb_backward_rejects_a_network_inside_a_lambda(aggregator):
+def test_kb_backward_warns_once_about_a_network_inside_a_lambda(aggregator):
     interp, kb = _lambda_kb()
     mlp = nn.Linear(2, 1)
     interp["P"] = lambda a: torch.sigmoid(mlp(a))
     opt = torch.optim.SGD(interp.parameters(), lr=0.1)
-    with pytest.raises(ValueError, match="2 trainable parameter"):
+    with pytest.warns(UserWarning, match="2 trainable parameter"):
         kb_backward(opt, interp, kb, aggregator=aggregator)
-    assert mlp.weight.grad is None              # raised before any backward
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")          # checked once per optimizer
+        kb_backward(opt, interp, kb, aggregator=aggregator)
 
 
 @pytest.mark.parametrize("aggregator", _AGGREGATORS)
-def test_kb_backward_rejects_a_raw_parameter_inside_a_lambda(aggregator):
+def test_kb_backward_warns_about_a_raw_parameter_inside_a_lambda(aggregator):
     interp, kb = _lambda_kb()
     W = nn.Parameter(torch.randn(2, 1))
     interp["P"] = lambda a: torch.sigmoid(a @ W)
     opt = torch.optim.SGD(interp.parameters(), lr=0.1)
-    with pytest.raises(ValueError, match=r"1 trainable parameter.*\[2, 1\]"):
+    with pytest.warns(UserWarning, match=r"1 trainable parameter.*\[2, 1\]"):
         kb_backward(opt, interp, kb, aggregator=aggregator)
 
 
+@pytest.mark.filterwarnings("error:kb_backward")  # no warning about untrained parameters
 @pytest.mark.parametrize("aggregator", _AGGREGATORS)
 def test_kb_backward_accepts_lambdas_that_train_nothing_new(aggregator):
     # No parameters, a frozen network, and a grounded module reused by a lambda.
@@ -293,6 +297,7 @@ def test_kb_backward_accepts_lambdas_that_train_nothing_new(aggregator):
     assert interp["Q"][0].weight.grad is not None
 
 
+@pytest.mark.filterwarnings("error:kb_backward")  # no warning about untrained parameters
 @pytest.mark.parametrize("aggregator", _AGGREGATORS)
 def test_kb_backward_accepts_an_external_encoder_in_the_optimizer(aggregator):
     # A variable grounded with an encoder's output: the encoder is not in the
