@@ -171,3 +171,43 @@ def test_struct_binder_clash_renames_nested_binders_apart():
     assert "s1" not in {outer_name, inner_name} and outer_name != inner_name
     assert _collect_all_structural_axis_strings(raw.formula.left) == {outer_name}
     assert _collect_all_structural_axis_strings(inner) == {inner_name}
+
+
+# ---------------------------------------------------------------------------
+# Checks on the body of a definition
+# ---------------------------------------------------------------------------
+
+def _body_check_sig():
+    sig = Signature("body")
+    sig.sort("S")
+    sig.variable("u", "S")
+    sig.predicate("P", ["S"])
+    return sig
+
+
+def test_define_rejects_a_recursive_definition():
+    sig = _body_check_sig()
+    with pytest.raises(ValueError, match="recursive"):
+        sig.define("Loop", ["a"], "Loop(a) & P(a)")
+
+
+def test_redeclared_definitions_forming_a_cycle_are_reported_when_parsed():
+    sig = _body_check_sig()
+    sig.define("A", ["a"], "P(a)")
+    sig.define("B", ["a"], "A(a)")
+    with pytest.warns(UserWarning, match="already declared"):
+        sig.define("A", ["a"], "B(a)")
+    with pytest.raises(ValueError, match="A -> B -> A"):
+        sig.parse("A(u)")
+
+
+def test_define_rejects_an_undeclared_symbol_in_the_body():
+    sig = _body_check_sig()
+    with pytest.raises(NameError, match="Definition 'D': its body uses 'Zzz'"):
+        sig.define("D", ["a"], "Zzz(a)")
+
+
+def test_define_warns_about_an_unused_parameter():
+    sig = _body_check_sig()
+    with pytest.warns(UserWarning, match=r"parameter\(s\) \['b'\] do not occur"):
+        sig.define("D", ["a", "b"], "P(a)")

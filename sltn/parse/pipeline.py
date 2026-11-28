@@ -34,8 +34,9 @@ from sltn.fol.formula import (
 )
 
 from sltn.parse.parser import parse_string, signature_tables
+from sltn.parse.tokenizer import _base_name_of
 
-from sltn.fol.definitions import _expand_definitions, _child_nodes
+from sltn.fol.definitions import _expand_definitions, _child_nodes, _walk_ast, _names_in, _body_is_term
 
 if TYPE_CHECKING:
     from sltn.signature.signature import Signature
@@ -161,6 +162,49 @@ def _check_consumed_axes(node: Any) -> None:
                 f"(input_dims), but its arguments have {len(axes)}: {axes}. "
                 f"Use the same name for an axis shared by several arguments."
             )
+
+
+def check_definition_body(name: str, params: list[str], body: str, output_sort: Any, sig: Signature) -> None:
+    """Check a definition body when it is declared.
+
+    The body may call only declared symbols and earlier definitions, never the
+    definition itself: definitions are expanded when formulas are parsed, so a
+    recursive one would never terminate. Every other name in the body must be a
+    parameter, an alias of one, or a declared symbol. An unused parameter raises
+    a warning.
+    """
+    body_ast = parse_raw(body, sig, "term" if _body_is_term(output_sort) else "any")
+    called: set[str] = set()
+
+    def on_node(n: Any) -> None:
+        if isinstance(n, (_CallTerm, AtomicFormula)):
+            called.add(n.symbol if isinstance(n.symbol, str) else n.symbol.name)
+
+    _walk_ast(body_ast, on_node)
+    if name in called:
+        raise ValueError(
+            f"Definition '{name}' is recursive: its body uses '{name}'. Definitions are "
+            f"expanded when formulas are parsed, so they cannot refer to themselves."
+        )
+    names = _names_in(body_ast)
+    for n in sorted(called | (names - set(params))):
+        # An alias of a parameter (U1 for U) becomes the alias of the argument.
+        if n in sig.definitions or _base_name_of(n) in params:
+            continue
+        try:
+            sig.get(n)
+        except KeyError:
+            if sig.alias(n) is None:
+                raise NameError(
+                    f"Definition '{name}': its body uses '{n}', which is not declared. "
+                    f"Declare it (or define it) before '{name}'."
+                ) from None
+    unused = [p for p in params if p not in names]
+    if unused:
+        warnings.warn(
+            f"Definition '{name}': parameter(s) {unused} do not occur in the body {body!r}.",
+            stacklevel=3,
+        )
 
 
 def _unsorted_structural_variable_error(sym, action: str) -> TypeError:

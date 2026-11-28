@@ -537,12 +537,16 @@ def _is_individual(name: str, sig: Any) -> bool:
     return name in sig.variables or _base_name_of(name) in sig.variables
 
 
+def _body_is_term(output_sort: Any) -> bool:
+    """Whether a definition with *output_sort* has a term body (a sort other than Bool)."""
+    return output_sort is not None and output_sort.name != "Bool"
+
+
 def _instantiate(sym_name: str, defn: Any, args: list[Any], axes: list[str] | None, sig: Any) -> Any:
     """The body of *defn* with *args* substituted for its parameters."""
     from sltn.parse.pipeline import parse_raw
     _validate_definition_call(sym_name, defn, args, sig)
-    is_term = defn.output_sort is not None and defn.output_sort.name != "Bool"
-    body_ast = parse_raw(defn.body, sig, "term" if is_term else "any")
+    body_ast = parse_raw(defn.body, sig, "term" if _body_is_term(defn.output_sort) else "any")
     pac = _param_axis_canonical_for_definition(defn, body_ast)
     subst = _definition_subst(defn, args, pac, sig)
     avoid = frozenset(n for a in args for n in _names_in(a) if _is_individual(n, sig))
@@ -552,7 +556,7 @@ def _instantiate(sym_name: str, defn: Any, args: list[Any], axes: list[str] | No
     return expanded
 
 
-def _expand_definitions(node: Any, sig: Any) -> Any:
+def _expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> Any:
     """Recursively expand the definitions of *sig* (syntactic abbreviations) in a formula/term AST.
 
     - **Formula level**: an :class:`~sltn.fol.formula.AtomicFormula` whose predicate
@@ -561,11 +565,19 @@ def _expand_definitions(node: Any, sig: Any) -> Any:
       definition is replaced by the instantiated body.
 
     Expansion is recursive so definitions may reference other definitions.
+    *_active* holds the definitions being expanded, to report a cycle (possible
+    after a definition is redeclared) instead of recursing forever.
     """
     definitions = sig.definitions
 
     def expand(n: Any) -> Any:
-        return _expand_definitions(n, sig)
+        return _expand_definitions(n, sig, _active)
+
+    def expand_body(name: str, body: Any) -> Any:
+        if name in _active:
+            cycle = " -> ".join((*_active[_active.index(name):], name))
+            raise ValueError(f"Definitions are recursive: {cycle}. A definition cannot refer to itself.")
+        return _expand_definitions(body, sig, (*_active, name))
 
     match node:
         case _NameTerm() | Variable() | Constant() | StructuralVariable():
@@ -580,7 +592,7 @@ def _expand_definitions(node: Any, sig: Any) -> Any:
             sym_name = node.symbol
             if sym_name in definitions:
                 defn = definitions[sym_name]
-                expanded = expand(_instantiate(sym_name, defn, node.args, node.output_axes, sig))
+                expanded = expand_body(sym_name, _instantiate(sym_name, defn, node.args, node.output_axes, sig))
                 _validate_definition_output(sym_name, defn, expanded, sig)
                 return expanded
             return node
@@ -594,7 +606,7 @@ def _expand_definitions(node: Any, sig: Any) -> Any:
                 if isinstance(expanded, Term):
                     expanded = TermFormula(expanded)
                 _validate_definition_output(sym_name, defn, expanded, sig)
-                return expand(expanded)
+                return expand_body(sym_name, expanded)
             if new_args != list(node.args):
                 node = AtomicFormula(node.symbol, *new_args, structural_axes=node.structural_axes)
             return node

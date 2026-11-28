@@ -16,7 +16,7 @@ import warnings
 from contextlib import contextmanager
 from types import MappingProxyType
 from typing import TYPE_CHECKING
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 
 from sltn.signature.symbols import (
     Symbol, Definition, Sort, Dimension, ConstantSymbol, VariableSymbol,
@@ -313,13 +313,18 @@ class Signature:
                 f"but has {len(arg_names)} parameter(s)."
             )
 
+        out_sort = self._resolve_sort(output_sort) if output_sort is not None else None
+        from sltn.parse.pipeline import check_definition_body
+        with self.rollback_aliases_on_error():
+            check_definition_body(name, list(arg_names), formula_body, out_sort, self)
+
         self._definitions[name] = Definition(
             name=name,
             params=list(arg_names),
             body=formula_body,
             infix=infix,
             input_sorts=self._resolve_sorts(input_sorts),
-            output_sort=self._resolve_sort(output_sort) if output_sort is not None else None,
+            output_sort=out_sort,
             input_dims=self._resolve_dims(input_dims),
             output_dims=self._resolve_dims(output_dims),
         )
@@ -377,7 +382,7 @@ class Signature:
         return None
 
     @contextmanager
-    def rollback_aliases_on_error(self) -> Iterator[None]:
+    def rollback_aliases_on_error(self) -> Generator[None, None, None]:
         """Undo the aliases registered inside the block if it raises."""
         registries = (self._variables, self._variables_aliases,
                       self._structural_variables, self._structural_variables_aliases)
