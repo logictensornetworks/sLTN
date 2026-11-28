@@ -32,7 +32,11 @@ __all__ = [
 from collections.abc import Sequence
 
 from sltn.fol.term import Term, _call_axis_dims
-from sltn.signature.symbols import PredicateSymbol, FunctionSymbol, StructuralRelationSymbol
+from sltn.signature.symbols import (
+    FunctionSymbol,
+    PredicateSymbol,
+    StructuralRelationSymbol,
+)
 
 
 class Formula:

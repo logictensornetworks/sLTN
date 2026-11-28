@@ -10,23 +10,34 @@ would capture an individual variable of the arguments.
 from __future__ import annotations
 
 import copy
-from typing import Any
 from collections.abc import Callable
+from typing import Any
 
-from sltn.fol.term import (
-    _NameTerm, Variable, Constant, StructuralVariable, 
-    _CallTerm, FunctionApplication, TermAxisSelect, Term
-)
 from sltn.fol.formula import (
-    AtomicFormula,
-    And, Or, Not, Implies, Equivalent,
-    Forall, Exists,
     KB,
-    TermFormula, FormulaAxisSelect,
-    Formula
+    And,
+    AtomicFormula,
+    Equivalent,
+    Exists,
+    Forall,
+    Formula,
+    FormulaAxisSelect,
+    Implies,
+    Not,
+    Or,
+    TermFormula,
+)
+from sltn.fol.term import (
+    Constant,
+    FunctionApplication,
+    StructuralVariable,
+    Term,
+    TermAxisSelect,
+    Variable,
+    _CallTerm,
+    _NameTerm,
 )
 from sltn.parse.tokenizer import _base_name_of
-
 
 # Definition expansion
 

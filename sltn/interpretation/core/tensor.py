@@ -12,7 +12,6 @@ import torch
 from sltn.interpretation.core.axis import Axis
 from sltn.interpretation.core.type import Type
 
-
 # Annotated Tensor
 
 class Tensor:

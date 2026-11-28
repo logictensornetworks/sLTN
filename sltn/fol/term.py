@@ -29,7 +29,12 @@ __all__ = [
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from sltn.signature.symbols import ConstantSymbol, VariableSymbol, StructuralVariableSymbol, FunctionSymbol
+    from sltn.signature.symbols import (
+        ConstantSymbol,
+        FunctionSymbol,
+        StructuralVariableSymbol,
+        VariableSymbol,
+    )
 
 
 def _deduplicate_axis_names(dims: list) -> list[str]:

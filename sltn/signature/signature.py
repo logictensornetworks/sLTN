@@ -13,18 +13,25 @@ __all__ = [
 ]
 
 import warnings
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from types import MappingProxyType
 from typing import TYPE_CHECKING
-from collections.abc import Generator, Sequence
 
+from sltn.parse.tokenizer import RESERVED_NAMES as _RESERVED_NAMES
+from sltn.parse.tokenizer import _base_name_of, is_identifier
 from sltn.signature.symbols import (
-    Symbol, Definition, Sort, Dimension, ConstantSymbol, VariableSymbol,
-    FunctionSymbol, PredicateSymbol,
-    StructuralVariableSymbol, StructuralRelationSymbol,
+    ConstantSymbol,
+    Definition,
+    Dimension,
+    FunctionSymbol,
+    PredicateSymbol,
+    Sort,
+    StructuralRelationSymbol,
+    StructuralVariableSymbol,
+    Symbol,
+    VariableSymbol,
 )
-
-from sltn.parse.tokenizer import RESERVED_NAMES as _RESERVED_NAMES, is_identifier, _base_name_of
 
 if TYPE_CHECKING:
     from sltn.fol.formula import Formula

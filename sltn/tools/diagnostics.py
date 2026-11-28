@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 import torch
 
 if TYPE_CHECKING:
-    from sltn.interpretation import Interpretation
-    from sltn.fol.term import Term
     from sltn.fol.formula import Formula
+    from sltn.fol.term import Term
+    from sltn.interpretation import Interpretation
 
 
 # Cache benchmarking

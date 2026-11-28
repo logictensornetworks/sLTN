@@ -15,28 +15,49 @@ after the grammar produces a raw AST.  The pipeline runs in this order:
 from __future__ import annotations
 
 import warnings
-from typing import Any, Literal, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
-from sltn.signature.symbols import (
-    VariableSymbol, ConstantSymbol, StructuralVariableSymbol, PredicateSymbol
-)
-
-from sltn.fol.term import (
-    _NameTerm, Variable, Constant, StructuralVariable,
-    FunctionApplication, _CallTerm, TermAxisSelect, Term
+from sltn.fol.definitions import (
+    _body_is_term,
+    _child_nodes,
+    _expand_definitions,
+    _names_in,
+    _walk_ast,
 )
 from sltn.fol.formula import (
-    AtomicFormula, StructuralRelation, And, Or,
-    Not, Implies, Equivalent,
-    Forall, Exists, _BoundFormula,
     KB,
-    TermFormula, FormulaAxisSelect, Formula
+    And,
+    AtomicFormula,
+    Equivalent,
+    Exists,
+    Forall,
+    Formula,
+    FormulaAxisSelect,
+    Implies,
+    Not,
+    Or,
+    StructuralRelation,
+    TermFormula,
+    _BoundFormula,
 )
-
+from sltn.fol.term import (
+    Constant,
+    FunctionApplication,
+    StructuralVariable,
+    Term,
+    TermAxisSelect,
+    Variable,
+    _CallTerm,
+    _NameTerm,
+)
 from sltn.parse.parser import parse_string, signature_tables
 from sltn.parse.tokenizer import _base_name_of
-
-from sltn.fol.definitions import _expand_definitions, _child_nodes, _walk_ast, _names_in, _body_is_term
+from sltn.signature.symbols import (
+    ConstantSymbol,
+    PredicateSymbol,
+    StructuralVariableSymbol,
+    VariableSymbol,
+)
 
 if TYPE_CHECKING:
     from sltn.signature.signature import Signature

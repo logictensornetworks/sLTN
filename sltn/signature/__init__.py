@@ -1,19 +1,19 @@
 """sltn.signature — Symbol declarations and Signature registry."""
 from __future__ import annotations
 
+from sltn.signature.signature import Signature
 from sltn.signature.symbols import (
-    Symbol,
-    Definition,
-    Sort,
-    Dimension,
     ConstantSymbol,
-    VariableSymbol,
+    Definition,
+    Dimension,
     FunctionSymbol,
     PredicateSymbol,
-    StructuralVariableSymbol,
+    Sort,
     StructuralRelationSymbol,
+    StructuralVariableSymbol,
+    Symbol,
+    VariableSymbol,
 )
-from sltn.signature.signature import Signature
 
 __all__ = [
     "ConstantSymbol",

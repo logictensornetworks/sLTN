@@ -30,12 +30,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from sltn.fol.formula import (
-    And, Or, Not, Implies, Equivalent, Forall, Exists,
-    AtomicFormula, Formula, KB, FormulaAxisSelect, TermFormula,
-)
 from sltn.fol.definitions import _body_is_term
-from sltn.fol.term import TermAxisSelect, _CallTerm, _NameTerm, Term
+from sltn.fol.formula import (
+    KB,
+    And,
+    AtomicFormula,
+    Equivalent,
+    Exists,
+    Forall,
+    Formula,
+    FormulaAxisSelect,
+    Implies,
+    Not,
+    Or,
+    TermFormula,
+)
+from sltn.fol.term import Term, TermAxisSelect, _CallTerm, _NameTerm
 from sltn.parse.tokenizer import Token, tokenize
 
 InfixTable = dict[str, Literal["pred", "fn"]]

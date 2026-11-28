@@ -2,33 +2,41 @@
 from __future__ import annotations
 
 from sltn.signature import (
-    Symbol,
-    Sort,
-    Dimension,
     ConstantSymbol,
-    VariableSymbol,
+    Dimension,
     FunctionSymbol,
     PredicateSymbol,
-    StructuralVariableSymbol,
-    StructuralRelationSymbol,
     Signature,
+    Sort,
+    StructuralRelationSymbol,
+    StructuralVariableSymbol,
+    Symbol,
+    VariableSymbol,
 )
+
 from .formula import (
-    Formula,
-    TermFormula,
-    FormulaAxisSelect,
-    AtomicFormula,
-    And,
-    Or,
-    Not,
-    Implies,
-    Equivalent,
-    Forall,
-    Exists,
     KB,
+    And,
+    AtomicFormula,
+    Equivalent,
+    Exists,
+    Forall,
+    Formula,
+    FormulaAxisSelect,
+    Implies,
+    Not,
+    Or,
     StructuralRelation,
+    TermFormula,
 )
-from .term import Term, Variable, Constant, StructuralVariable, FunctionApplication, TermAxisSelect
+from .term import (
+    Constant,
+    FunctionApplication,
+    StructuralVariable,
+    Term,
+    TermAxisSelect,
+    Variable,
+)
 
 __all__ = [
     "KB",

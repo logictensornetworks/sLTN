@@ -21,7 +21,6 @@ import torch
 from sltn.interpretation.core import Axis, Bool, Tensor
 from sltn.interpretation.operators.base import AggregationOperator, ConnectiveOperator
 
-
 # Internal helpers
 
 def _exact(op: Any) -> Any:

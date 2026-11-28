@@ -53,8 +53,8 @@ import torch
 from sltn.fol.formula import KB
 
 if TYPE_CHECKING:
-    from sltn.interpretation import Interpretation
     from sltn.fol.formula import Formula
+    from sltn.interpretation import Interpretation
 
 # String → torchjd aggregator mapping
 
@@ -155,7 +155,7 @@ def kb_describe(formulas, verbose: bool = True) -> OrderedDict[str, Formula]:
 
     kb_dict = OrderedDict()
     for i, c in enumerate(clauses):
-        lines.append(f"  φ_{i}: {str(c)}")
+        lines.append(f"  φ_{i}: {c!s}")
         kb_dict[f"φ_{i}"] = c
     if verbose:
         print("\n".join(lines))

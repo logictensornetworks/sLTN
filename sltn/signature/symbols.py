@@ -36,9 +36,8 @@ __all__ = [
     "VariableSymbol",
 ]
 
-from dataclasses import dataclass, field
 from collections.abc import Sequence
-
+from dataclasses import dataclass, field
 
 # Base symbol
 
