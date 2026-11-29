@@ -616,7 +616,7 @@ def test_parse_term_keeps_terms_and_formula_arguments(kinds_sig):
     ("forall x: P(f)", "'f' is a function; apply it to its arguments"),
     ("forall x: P(D)", "'D' is a definition; apply it to its arguments"),
     ("forall x: P(S)", "'S' is a sort, not a term"),
-    ("forall t: P(h(next(t, t1)))", "'next' is a structural relation; it can be used only as a formula"),
+    ("forall x: P(h(next))", "'next' is a structural relation; apply it to structural variables"),
 ])
 def test_bare_names_of_declared_symbols_get_accurate_errors(kinds_sig, src, msg):
     # These names are declared; the error used to say they were not.

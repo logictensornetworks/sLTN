@@ -98,3 +98,24 @@ def test_formula_argument_passes_its_truth_values(sig):
     interp["P"] = lambda v: torch.sigmoid(v)
     interp["Pb"] = lambda b: b
     assert torch.allclose(interp("forall x: Pb(P(x))").value, interp("forall x: P(x)").value)
+
+
+def test_structural_relation_as_argument():
+    # A structural relation is a formula, so it can be passed as a Bool argument:
+    # its grounding is given to the symbol as data, aligned on the relation's axes.
+    sig = Signature("rel")
+    sig.sort("S")
+    sig.dimension("T")
+    sig.structural_variable("t", "T")
+    sig.variable("w", "S", dims=["T"])
+    sig.predicate("Calm", ["S", "Bool"])
+    sig.structural_relation("next", ["T", "T"])
+    arg = sig.parse("Calm(w[t], next(t, t1))").args[1]
+    assert isinstance(arg, FormulaTerm) and str(arg) == "next(t, t1)"
+    interp = Interpretation(sig)
+    interp["S"] = Type("S", shape=(1,))
+    interp["w"] = torch.rand(2, 3, 1)
+    interp["next"] = torch.diag(torch.ones(2), 1)
+    interp["Calm"] = lambda v, m: m
+    value = interp("forall w: forall t, t1: Calm(w[t], next(t, t1))").value
+    assert torch.allclose(value, interp("forall t, t1: next(t, t1)").value)

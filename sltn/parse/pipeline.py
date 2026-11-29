@@ -253,17 +253,10 @@ def _misused_name_error(name: str, sig: Signature, annotations: list[str] = ()) 
         kind = "function" if name in sig.functions else "definition"
         return TypeError(f"'{name}' is a {kind}; apply it to its arguments, e.g. '{name}(...)'.")
     if name in sig.structural_relations:
-        return _relation_as_term_error(name)
+        return TypeError(f"'{name}' is a structural relation; apply it to structural variables, e.g. '{name}(t, t1)'.")
     if name in sig.sorts:
         return TypeError(f"'{name}' is a sort, not a term; quantify over a variable of sort '{name}'.")
     return None
-
-
-def _relation_as_term_error(name: str) -> TypeError:
-    return TypeError(
-        f"'{name}' is a structural relation; it can be used only as a formula, "
-        f"e.g. in a guard: 'forall t, t1 | {name}(t, t1): ...'."
-    )
 
 
 def _resolve_name(node: _NameTerm, sig: Signature) -> Term:
@@ -363,10 +356,7 @@ def _resolve(node: Formula | Term, sig: Signature) -> Formula | Term:
             return as_formula(r(node.term))
 
         case FormulaTerm():
-            formula = r(node.formula)
-            if isinstance(formula, StructuralRelation):
-                raise _relation_as_term_error(formula.pred_name)
-            return as_term(formula)
+            return as_term(r(node.formula))
 
         case TermAxisSelect():
             return TermAxisSelect(r(node.base_term), axis=node.axis, index=node.index)
