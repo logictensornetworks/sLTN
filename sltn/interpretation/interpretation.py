@@ -221,10 +221,7 @@ class Interpretation(torch.nn.Module):
     # Binding interface
     def _has_grounding(self, name: str) -> bool:
         """Return True if *name* (or the base of an alias) is bound."""
-        if self._get_grounding(name) is not None:
-            return True
-        base = self.signature.alias_base(name)
-        return base is not None and self._get_grounding(base) is not None
+        return self._get_grounding(self.signature.alias_base(name) or name) is not None
 
     def _get_grounding(self, name: str) -> Any:
         """Return the grounding for *name*, or None if not bound."""
@@ -252,8 +249,8 @@ class Interpretation(torch.nn.Module):
             Symbol name or object.
         value :
             - ``torch.nn.Module`` or callable for functions and predicates
-            - ``torch.Tensor`` or annotated ``sltn.Tensor`` for Constants/Variables
-            - ``torch.Tensor`` for StructuralRelationSymbol relation matrices
+            - ``torch.Tensor`` for variables, constants, structural variables and
+              structural relations (an ``sltn.Tensor`` is a denotation, not a grounding)
 
         Returns
         -------
@@ -282,20 +279,12 @@ class Interpretation(torch.nn.Module):
         struct_var = self.signature.structural_variables.get(key)
         if struct_var is not None and struct_var.dimension.sort is None:
             raise _unsorted_structural_variable_error(struct_var, "grounded")
-        relation = self.signature.structural_relations.get(key)
-        if relation is not None and not isinstance(value, (torch.Tensor, Tensor)):
-            dims = " x ".join(d.name for d in relation.dims)
-            raise TypeError(
-                f"Structural relation '{key}' must be grounded with a tensor with one axis "
-                f"per dimension ({dims}), got {type(value).__name__}."
-            )
+        self._check_data_grounding(key, value)
         if self._device is not None:
             if isinstance(value, torch.nn.Parameter):
                 value.data = value.data.to(self._device)   # keep the Parameter object
             elif isinstance(value, (torch.nn.Module, torch.Tensor)):
                 value = value.to(self._device)
-        if isinstance(value, torch.Tensor):
-            self._check_layout(key, value)
         reg = _reg_key(key)
         if hasattr(self._grounded, reg):
             delattr(self._grounded, reg)
@@ -310,13 +299,15 @@ class Interpretation(torch.nn.Module):
             self._overrides[key] = value
         return self
 
-    def _check_layout(self, key: str, tensor: torch.Tensor) -> None:
-        """Raise ``ValueError`` unless *tensor* has the layout of a grounding of *key*.
+    def _check_data_grounding(self, key: str, value: Any) -> None:
+        """Raise unless *value* can ground *key*, if *key* denotes data.
 
-        The layout is ``[batch, *dims, *features]`` for a variable, ``[*dims, *features]``
-        for a constant, ``[positions, *features]`` for a structural variable, and
-        ``[*dims]`` for a structural relation. The features are the shape of the sort's
-        ``Type``; until the sort is grounded, the layout is not checked.
+        A variable, constant, structural variable or structural relation is grounded
+        with a ``torch.Tensor`` (``TypeError`` otherwise) of the layout
+        ``[batch, *dims, *features]`` for a variable, ``[*dims, *features]`` for a
+        constant, ``[positions, *features]`` for a structural variable and ``[*dims]``
+        for a structural relation (``ValueError`` otherwise). The features are the
+        shape of the sort's ``Type``; until the sort is grounded, the layout is not checked.
         """
         sig = self.signature
         if key in sig.structural_relations:
@@ -330,6 +321,12 @@ class Interpretation(torch.nn.Module):
             kind, axes, sort = "structural variable", [dim], dim.sort
         else:
             return
+        if not isinstance(value, torch.Tensor):
+            hint = (" An sltn.Tensor is a denotation, computed by interp(...); ground the "
+                    "symbol with its .value." if isinstance(value, Tensor) else "")
+            raise TypeError(f"{kind.capitalize()} '{key}' must be grounded with a torch.Tensor, "
+                            f"got {type(value).__name__}.{hint}")
+        tensor = value
         features: tuple[int, ...] = ()
         if sort is not None:
             sort_type = _resolve_sort_type(sort, self)
@@ -357,14 +354,12 @@ class Interpretation(torch.nn.Module):
         Raises :class:`KeyError` if the symbol has no grounding yet.
         """
         key = sym.name if isinstance(sym, Symbol) else sym
-        if not self._has_grounding(key):
+        val = self._get_grounding(self.signature.alias_base(key) or key)   # an alias reads its base
+        if val is None:
             raise KeyError(
                 f"Symbol '{key}' has no grounding in this Interpretation. "
                 f"Use 'interp[{key}] = value' to ground it."
             )
-        val = self._get_grounding(key)
-        if val is None:   # an alias: return its base grounding
-            val = self._get_grounding(self.signature.alias_base(key))
         return val
 
     # Central evaluator
@@ -627,14 +622,7 @@ class Interpretation(torch.nn.Module):
                 f"Structural relation '{name}' not found. "
                 f"Bind via 'interp[{name}] = tensor'."
             )
-        if isinstance(val, torch.Tensor):
-            return _ground_structural_relation(self.signature.structural_relations[name], val)
-        if val.variable_axes:
-            raise ValueError(
-                f"Structural relation '{name}' must have no variable axes; "
-                f"got {[a.name for a in val.variable_axes]}."
-            )
-        return val
+        return _ground_structural_relation(self.signature.structural_relations[name], val)
 
     # Symbol resolution
     def _resolve(self, sym: str | Symbol, structural_axes_override: list[str] | None = None) -> Any:
@@ -676,41 +664,28 @@ class Interpretation(torch.nn.Module):
         )
 
     def _constant_value(self, name: str) -> Tensor:
-        """Return the annotated sltn.Tensor value of a constant."""
+        """The denotation of the constant *name*."""
         val = self._get_grounding(name)
         if val is None:
             raise RuntimeError(
                 f"Constant '{name}' has no grounding in this Interpretation. "
                 f"Use 'interp[{name}] = tensor' to ground it."
             )
-        try:
-            sym_obj = self.signature.constants[name]
-        except KeyError:
-            raise KeyError(
-                f"Constant '{name}' not declared in signature '{self.signature.name}'."
-            ) from None
-        sort_type = _resolve_sort_type(sym_obj.sort, self)
-        return _ground_constant(sym_obj, val, sort_type)
+        sym = self.signature.constants[name]
+        return _ground_constant(sym, val, _resolve_sort_type(sym.sort, self))
 
     def _variable_value(self, name: str) -> Tensor:
-        """Return the annotated sltn.Tensor value of a variable."""
-        val = self._get_grounding(name)
+        """The denotation of the variable or structural variable *name*.
+
+        An alias (``x1``) cannot be grounded: it reads the grounding of its base.
+        """
+        base = self.signature.alias_base(name) or name
+        val = self._get_grounding(base)
         if val is None:
-            # An alias (x1) reads its base grounding, renamed to the alias.
-            base_name = self.signature.alias_base(name)
-            if base_name is not None:
-                val = self._get_grounding(base_name)
-                if val is None:
-                    raise RuntimeError(
-                        f"Variable '{name}' (alias of '{base_name}') has no grounding. "
-                        f"Use 'interp[{base_name!r}] = tensor' to ground it."
-                    )
-                if isinstance(val, Tensor):
-                    return val.rename_axes({base_name: name})
-                return _value_to_tensor(val, name, self)
+            alias = f" (alias of '{base}')" if base != name else ""
             raise RuntimeError(
-                f"Variable '{name}' has no grounding in this Interpretation. "
-                f"Use 'interp[{name}] = tensor' to ground it."
+                f"Variable '{name}'{alias} has no grounding in this Interpretation. "
+                f"Use 'interp[{base!r}] = tensor' to ground it."
             )
         return _value_to_tensor(val, name, self)
 
@@ -780,9 +755,8 @@ class Interpretation(torch.nn.Module):
             if isinstance(val, torch.nn.Module):
                 n_params = sum(p.numel() for p in val.parameters())
                 return f"{val.__class__.__name__} ({n_params:,} params)"
-            if isinstance(val, (torch.Tensor, Tensor)):
-                shape = val.shape if isinstance(val, torch.Tensor) else val.value.shape
-                return f"Tensor{list(shape)}"
+            if isinstance(val, torch.Tensor):
+                return f"Tensor{list(val.shape)}"
             if callable(val):
                 n = getattr(val, "__name__", None) or val.__class__.__name__
                 return f"λ {n}"

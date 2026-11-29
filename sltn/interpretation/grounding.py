@@ -74,29 +74,14 @@ def _resolve_sort_type(sort, interp) -> Type | None:
     return {"Bool": Bool, "Real": Real}.get(sort.name)
 
 
-def _value_to_tensor(val: torch.Tensor | Tensor, name: str, interp: Interpretation) -> Tensor:
-    """Convert a Tensor binding into a properly annotated sltn.Tensor."""
-    if isinstance(val, Tensor):
-        return val
-    if isinstance(val, torch.Tensor):
-        sig = interp.signature
-        if interp._device is not None:
-            val = val.to(interp._device)
-        sv_obj = sig.structural_variables.get(name)
-        if sv_obj is not None:
-            sort_type = _resolve_sort_type(sv_obj.dimension.sort, interp)
-            return _ground_structural_variable(sv_obj, val, sort_type)
-        sym_obj = sig.variables.get(name)
-        if sym_obj is not None:
-            return _ground_variable(sym_obj, val, _resolve_sort_type(sym_obj.sort, interp))
-        const_obj = sig.constants.get(name)
-        if const_obj is not None:
-            return _ground_constant(const_obj, val, _resolve_sort_type(const_obj.sort, interp))
-        return Tensor.as_variable(name, val)
-    raise TypeError(
-        f"Binding for '{name}' must be a Tensor or annotated sltn.Tensor, "
-        f"got {type(val).__name__}."
-    )
+def _value_to_tensor(val: torch.Tensor, name: str, interp: Interpretation) -> Tensor:
+    """The denotation of the variable or structural variable *name*, grounded with *val*."""
+    sig = interp.signature
+    sv_obj = sig.structural_variables.get(name)
+    if sv_obj is not None:
+        return _ground_structural_variable(sv_obj, val, _resolve_sort_type(sv_obj.dimension.sort, interp))
+    var = sig.variables[name]
+    return _ground_variable(var, val, _resolve_sort_type(var.sort, interp))
 
 
 def _apply_axis_renames(axis_annotations: list[str], val: Tensor) -> Tensor:

@@ -4,6 +4,12 @@ import torch
 from sltn import Axis, Tensor, Type, Real, Bool, product_type
 
 
+def _variable(name, value):
+    """An annotated tensor with the variable axis *name*, then one domain axis per remaining dimension."""
+    axes = [Axis(name, "variable")] + [Axis(f"domain_{i}", "domain") for i in range(value.ndim - 1)]
+    return Tensor(value, axes)
+
+
 # ---------------------------------------------------------------------------
 # Construction
 # ---------------------------------------------------------------------------
@@ -39,17 +45,6 @@ def test_construction_invalid_role_raises():
 def test_tensor_requires_a_domain_axis():
     with pytest.raises(ValueError, match="at least one domain axis"):
         Tensor(value=torch.rand(5), axes=[Axis("x", "variable")])
-    with pytest.raises(ValueError, match="at least one domain axis"):
-        Tensor.as_variable("x", torch.rand(5))
-    with pytest.raises(ValueError, match="Number of tensor dims"):
-        Tensor.as_variable("x", torch.rand(5), domain_type=Real)
-
-
-def test_as_variable_2d():
-    t = torch.rand(5, 3)
-    e = Tensor.as_variable("x", t)
-    assert e.free_variables == ["x"]
-    assert e.axis_names == ["x", "domain_0"] and e.shape == (5, 3)
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +71,7 @@ def test_select_structural():
 
 
 def test_select_invalid_axis_raises():
-    e = Tensor.as_variable("x", torch.rand(4, 2))
+    e = _variable("x", torch.rand(4, 2))
     with pytest.raises(ValueError, match="not found"):
         e.select("nonexistent", 0)
 
@@ -115,8 +110,8 @@ def test_align_simple_variable_broadcasting():
 
 
 def test_align_adds_missing_variable_axis():
-    e1 = Tensor.as_variable("x", torch.rand(3, 2))
-    e2 = Tensor.as_variable("y", torch.rand(4, 2))
+    e1 = _variable("x", torch.rand(3, 2))
+    e2 = _variable("y", torch.rand(4, 2))
     a1, a2 = Tensor.align(e1, e2)
     # Alignment inserts a size-1 broadcast axis for the missing dim
     assert a1.value.shape == (3, 1, 2)
@@ -127,15 +122,15 @@ def test_align_adds_missing_variable_axis():
 
 
 def test_align_single_tensor_passthrough():
-    e = Tensor.as_variable("x", torch.rand(3, 2))
+    e = _variable("x", torch.rand(3, 2))
     (aligned,) = Tensor.align(e)
     assert aligned.value.shape == e.value.shape
 
 
 def test_align_three_tensors():
-    e1 = Tensor.as_variable("a", torch.rand(2, 1))
-    e2 = Tensor.as_variable("b", torch.rand(3, 1))
-    e3 = Tensor.as_variable("c", torch.rand(4, 1))
+    e1 = _variable("a", torch.rand(2, 1))
+    e2 = _variable("b", torch.rand(3, 1))
+    e3 = _variable("c", torch.rand(4, 1))
     a1, a2, a3 = Tensor.align(e1, e2, e3)
     # Each gets broadcast size-1 axes for missing dims
     assert a1.value.shape == (2, 1, 1, 1)
@@ -148,7 +143,7 @@ def test_align_three_tensors():
 
 def test_align_single_tensor_is_idempotent():
     """Aligning a single tensor returns unchanged values."""
-    e1 = Tensor.as_variable("x", torch.rand(3, 2))
+    e1 = _variable("x", torch.rand(3, 2))
     a1, = Tensor.align(e1)
     assert torch.allclose(a1.value, e1.value)
 
@@ -228,16 +223,16 @@ def test_align_complex_variable_structural_domain():
 # ---------------------------------------------------------------------------
 
 def test_diag_basic():
-    e1 = Tensor.as_variable("x", torch.rand(4, 1))
-    e2 = Tensor.as_variable("y", torch.rand(4, 1))
+    e1 = _variable("x", torch.rand(4, 1))
+    e2 = _variable("y", torch.rand(4, 1))
     d1, d2 = Tensor.diag(e1, e2)
     # Both should share the same combined variable axis name
     assert d1.free_variables == d2.free_variables
 
 
 def test_diag_requires_same_size():
-    e1 = Tensor.as_variable("x", torch.rand(4, 1))
-    e2 = Tensor.as_variable("y", torch.rand(3, 1))
+    e1 = _variable("x", torch.rand(4, 1))
+    e2 = _variable("y", torch.rand(3, 1))
     with pytest.raises(ValueError, match="same number"):
         Tensor.diag(e1, e2)
 
@@ -245,7 +240,7 @@ def test_diag_requires_same_size():
 def test_diag_requires_exactly_one_variable_axis():
     dims = [Axis("x", "variable"), Axis("y", "variable"), Axis("f", "domain")]
     e = Tensor(value=torch.rand(2, 3, 1), axes=dims)
-    e2 = Tensor.as_variable("z", torch.rand(2, 1))
+    e2 = _variable("z", torch.rand(2, 1))
     with pytest.raises(TypeError, match="exactly one variable"):
         Tensor.diag(e, e2)
 
@@ -255,7 +250,7 @@ def test_diag_requires_exactly_one_variable_axis():
 # ---------------------------------------------------------------------------
 
 def test_rename_axes():
-    e = Tensor.as_variable("x", torch.rand(4, 2))
+    e = _variable("x", torch.rand(4, 2))
     e2 = e.rename_axes({"x": "z"})
     assert e2.free_variables == ["z"]
 
@@ -269,7 +264,7 @@ def test_permute():
 
 
 def test_permute_wrong_names_raises():
-    e = Tensor.as_variable("x", torch.rand(4, 2))
+    e = _variable("x", torch.rand(4, 2))
     with pytest.raises(ValueError):
         e.permute("z", "x")
 

@@ -295,19 +295,3 @@ class Tensor:
             new_axes = [new_var_axis if d == old_var_axis else d for d in expr.axes]
             diag_exprs.append(cls(value=expr.value, axes=new_axes, domain_type=expr.domain_type))
         return diag_exprs
-
-    # Factory: variable-shaped sltn.Tensor
-    @staticmethod
-    def as_variable(
-        name: str,
-        value: torch.Tensor,
-        domain_type: Type | None = None,
-    ) -> Tensor:
-        """
-        Create an sltn.Tensor suitable for use as a FOL variable in assignments.
-        """
-        domain_names = (domain_type.axis_names if domain_type is not None
-                        else [f"domain_{i}" for i in range(value.ndim - 1)])
-        axes = [Axis(name, 'variable')] + [Axis(n, 'domain') for n in domain_names]
-
-        return Tensor(value=value, axes=axes, domain_type=domain_type)

@@ -168,10 +168,9 @@ def test_alias_lookup_returns_base_grounding(tsig):
     torch.nn.Linear(5, 5),
 ], ids=["function", "list", "module"])
 def test_structural_relation_must_be_grounded_with_a_tensor(tsig, value):
-    # Structural relations accept only tensors (or Parameters) and reject callables, lists, or modules at grounding time.
     i = _interp(tsig)
     i["next"] = torch.eye(5)
-    with pytest.raises(TypeError, match=r"Structural relation 'next' must be grounded with a tensor .*\(T x T\), got \w+"):
+    with pytest.raises(TypeError, match=r"Structural relation 'next' must be grounded with a torch.Tensor, got \w+"):
         i["next"] = value
     assert torch.equal(i["next"], torch.eye(5))         # the old grounding is kept
     with pytest.raises(TypeError, match="Structural relation 'next'"):
@@ -431,3 +430,25 @@ def test_grounding_with_the_wrong_layout_is_rejected(layout_interp, name, shape,
 ])
 def test_grounding_with_the_right_layout_is_accepted(layout_interp, name, shape):
     layout_interp[name] = torch.rand(shape)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("x", [[0.1, 0.2]] * 3),
+    ("w", lambda: torch.rand(3, 5, 2)),
+    ("c", torch.nn.Linear(2, 2)),
+])
+def test_data_symbols_must_be_grounded_with_a_tensor(layout_interp, name, value):
+    # Only structural relations were type-checked at grounding; the others failed at evaluation.
+    with pytest.raises(TypeError, match=rf" '{name}' must be grounded with a torch.Tensor, got "):
+        layout_interp[name] = value
+
+
+@pytest.mark.parametrize("name, shape", [("x", (3, 2)), ("c", (2,)), ("next", (5, 5))])
+def test_annotated_tensor_is_not_a_grounding(layout_interp, name, shape):
+    # A grounding is a torch.Tensor; an sltn.Tensor is a denotation, computed by interp(...).
+    from sltn.interpretation.core.axis import Axis
+    value = torch.rand(shape)
+    annotated = sltn.Tensor(value, [Axis(f"a{i}", "structural") for i in range(len(shape) - 1)] + [Axis("f", "domain")])
+    with pytest.raises(TypeError, match=r"must be grounded with a torch.Tensor, got Tensor\. An sltn.Tensor is a denotation.*\.value"):
+        layout_interp[name] = annotated
+    layout_interp[name] = annotated.value
