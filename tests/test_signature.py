@@ -53,13 +53,57 @@ def test_name_shared_across_kinds_is_rejected(first, second):
         declare[second]()
 
 
-def test_alias_is_not_registered_over_another_kind():
+def _alias_rule_sig():
     sig = Signature("test")
     sig.sort("S")
+    sig.dimension("T")
     sig.variable("x", "S")
-    sig.constant("x1", "S")
-    assert sig.alias("x1") is None
-    assert "x1" not in sig.variables
+    sig.structural_variable("t", "T")
+    return sig
+
+
+@pytest.mark.parametrize("declare", [
+    lambda s: s.constant("x1", "S"),
+    lambda s: s.predicate("x2", ["S"]),
+    lambda s: s.function("x'", ["S"], "S"),
+    lambda s: s.sort("x1"),
+    lambda s: s.dimension("t1"),
+    lambda s: s.structural_relation("t'", ["T", "T"]),
+    lambda s: s.define("x3", ["u"], "u"),
+    lambda s: s.variable("x1", "S"),
+    lambda s: s.structural_variable("t2", "T"),
+], ids=["constant", "predicate", "function", "sort", "dimension", "relation", "definition",
+        "variable", "structural variable"])
+def test_names_of_aliases_are_reserved_for_every_kind(declare):
+    # Only variables were checked: a constant 'x1' was accepted next to the variable 'x',
+    # and then 'x1' could no longer be used as an alias of 'x'.
+    sig = _alias_rule_sig()
+    with pytest.raises(ValueError, match="is reserved as an alias of the variable"):
+        declare(sig)
+
+
+@pytest.mark.parametrize("first", [
+    lambda s: s.constant("y1", "S"),
+    lambda s: s.predicate("y'", ["S"]),
+    lambda s: s.variable("y2", "S"),
+], ids=["constant", "predicate", "variable"])
+def test_a_variable_cannot_make_declared_names_its_aliases(first):
+    sig = _alias_rule_sig()
+    first(sig)
+    with pytest.raises(ValueError, match="would become its aliases"):
+        sig.variable("y", "S")
+
+
+def test_suffixed_names_without_a_variable_base_are_allowed():
+    # x1 and x2 as two independent variables, as in the digit-addition examples,
+    # and names such as L2 or c0, whose base is not a variable.
+    sig = Signature("test")
+    sig.sort("S")
+    sig.variable("x1", "S")
+    sig.variable("x2", "S")
+    sig.predicate("L2", ["S"])
+    sig.constant("c0", "S")
+    sig.parse("forall x1, x2: (L2(x1) & L2(x2))")
 
 
 def test_declaring_over_a_registered_alias_names_the_alias():

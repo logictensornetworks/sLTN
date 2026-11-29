@@ -139,6 +139,7 @@ class Signature:
             base = self.alias_base(name)
             what = f"an alias of the {existing} '{base}'" if base else f"a {existing}"
             raise ValueError(f"'{name}' is already {what}; a {kind} needs a different name.")
+        self._check_alias_names(name, kind)
 
     @staticmethod
     def _check_reserved_and_syntax(name: str, infix: bool = False) -> None:
@@ -174,26 +175,35 @@ class Signature:
                 UserWarning, stacklevel=3,
             )
 
-    def _check_alias_names(self, name: str) -> None:
-        """Raise if declaring the variable *name* would clash with the alias convention.
+    def _check_alias_names(self, name: str, kind: str) -> None:
+        """Raise if declaring the *kind* *name* would clash with the alias convention.
 
-        ``x1``, ``x'`` … are aliases of a declared ``x``, so they can't be declared as
-        variables of their own, and ``x`` can't be declared once ``x1`` is.
+        ``x1``, ``x'`` … are aliases of a declared variable ``x``, so no symbol of any
+        kind can be named so, and a variable ``x`` can't be declared once a symbol
+        ``x1`` is. A suffixed name whose base is not a variable (``L2``) is free.
         """
-        declared = {n for store in (self._variables, self._structural_variables)
-                    for n in store if self.alias_base(n) is None}
         base = _base_name_of(name)
-        if base != name and base in declared:
+        if base != name and self._is_declared_variable(base):
             raise ValueError(
                 f"'{name}' is reserved as an alias of the variable '{base}' (aliases such as "
-                f"'{base}1' or \"{base}'\" are created on use). Choose a name of its own."
+                f"'{base}1' or \"{base}'\" are created on use); a {kind} needs a name of its own."
             )
-        clashes = sorted(n for n in declared if n != name and _base_name_of(n) == name)
+        if kind not in ("variable", "structural variable"):
+            return
+        clashes = sorted(
+            n for store in self._registries().values() for n in store
+            if n != name and self.alias_base(n) is None and _base_name_of(n) == name
+        )
         if clashes:
             raise ValueError(
                 f"Cannot declare '{name}': {clashes} would become its aliases. "
-                f"Rename the variable(s) or choose another name."
+                f"Rename the symbol(s) or choose another name."
             )
+
+    def _is_declared_variable(self, name: str) -> bool:
+        """Whether *name* is a declared (not an alias) variable or structural variable."""
+        return ((name in self._variables or name in self._structural_variables)
+                and self.alias_base(name) is None)
 
     def _forget_aliases(self, name: str) -> None:
         """Before (re)declaring the variable *name*: it is no longer an alias, and its
@@ -244,7 +254,6 @@ class Signature:
         dims: Sequence[str | Dimension] | None = None,
     ) -> VariableSymbol:
         self._check_name(name, "variable")
-        self._check_alias_names(name)
         self._warn_if_redeclared(name, "variable")
         self._forget_aliases(name)
         v = VariableSymbol(name=name, sort=self._resolve_sort(sort), dims=self._resolve_dims(dims))
@@ -307,7 +316,6 @@ class Signature:
             )
         self._check_name(name, "structural variable")
         dim = self._resolve_dim(dimension)
-        self._check_alias_names(name)
         self._warn_if_redeclared(name, "structural variable")
         self._forget_aliases(name)
         sv = StructuralVariableSymbol(name=name, dimension=dim)
