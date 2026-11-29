@@ -361,3 +361,14 @@ def parse_string(
     if isinstance(term, FormulaTerm):
         raise formula_not_term_error(source, term.formula, vocabulary.formulas)
     return term
+
+
+def parse_raw(source: str, sig: Any, expect: Literal["formula", "term", "any"]) -> Formula | Term:
+    """Parse *source* with *sig*'s vocabulary, without resolving names.
+
+    ``"any"`` parses a formula, but returns a bare term (``digit(x)``, ``y``) as a term.
+    """
+    ast = parse_string(source, Vocabulary.of(sig), "term" if expect == "term" else "formula")
+    if expect == "any" and isinstance(ast, TermFormula):
+        return ast.term
+    return ast

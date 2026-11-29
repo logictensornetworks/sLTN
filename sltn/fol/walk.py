@@ -18,7 +18,15 @@ from sltn.fol.formula import (
     _BoundFormula,
     _CallFormula,
 )
-from sltn.fol.term import FunctionApplication, TermAxisSelect, _CallTerm
+from sltn.fol.term import (
+    Constant,
+    FunctionApplication,
+    StructuralVariable,
+    TermAxisSelect,
+    Variable,
+    _CallTerm,
+    _NameTerm,
+)
 
 
 def _child_nodes(n: Any) -> list[Any]:
@@ -51,3 +59,18 @@ def _walk_ast(node: Any, visit: Callable[[Any], None]) -> None:
     visit(node)
     for child in _child_nodes(node):
         _walk_ast(child, visit)
+
+
+def _names_in(node: Any) -> set[str]:
+    """Every symbol name and bound name occurring in *node*."""
+    found: set[str] = set()
+
+    def on_node(n: Any) -> None:
+        match n:
+            case _NameTerm() | Variable() | Constant() | StructuralVariable():
+                found.add(n.name)
+            case _BoundFormula():
+                found.update(n.var_names)
+
+    _walk_ast(node, on_node)
+    return found

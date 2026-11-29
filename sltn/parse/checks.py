@@ -17,7 +17,6 @@ from __future__ import annotations
 import warnings
 from typing import TYPE_CHECKING, Any
 
-from sltn.fol.definitions import _names_in
 from sltn.fol.formula import (
     KB,
     And,
@@ -43,7 +42,7 @@ from sltn.fol.term import (
     Variable,
     _CallTerm,
 )
-from sltn.fol.walk import _child_nodes, _walk_ast
+from sltn.fol.walk import _child_nodes, _names_in, _walk_ast
 from sltn.parse.resolve import _misused_name_error
 from sltn.parse.tokenizer import _base_name_of
 from sltn.signature.symbols import PredicateSymbol

@@ -1,11 +1,12 @@
 """
-sltn.fol.definitions — Syntactic definition expansion for the parse pipeline.
+sltn.parse.definitions — Expansion of definitions, the first pass of the parse pipeline.
 
 A :class:`~sltn.signature.Definition` is a named macro declared via
 :meth:`Signature.define`.  This module provides :func:`_expand_definitions`,
 which walks the raw AST produced by the parser and substitutes every
 definition call with the corresponding body, renaming body quantifiers that
-would capture an individual variable of the arguments.
+would capture an individual variable of the arguments. The sorts and axes of
+the arguments, needed to check a call, are read from resolved copies.
 """
 from __future__ import annotations
 
@@ -18,7 +19,6 @@ from sltn.fol.formula import (
     Equivalent,
     Exists,
     Forall,
-    Formula,
     FormulaAxisSelect,
     FormulaTerm,
     Implies,
@@ -37,7 +37,10 @@ from sltn.fol.term import (
     _CallTerm,
     _NameTerm,
 )
-from sltn.fol.walk import _child_nodes, _walk_ast
+from sltn.fol.walk import _child_nodes, _names_in, _walk_ast
+from sltn.parse.checks import _sort_name
+from sltn.parse.parser import parse_raw
+from sltn.parse.resolve import _resolve
 from sltn.parse.tokenizer import _base_name_of
 
 # Definition expansion
@@ -130,21 +133,6 @@ def _substitute_axis_name(name: str, subst: dict[str, Any]) -> str:
             case _NameTerm() | Variable() | Constant() | StructuralVariable():
                 return val.name
     return name
-
-
-def _names_in(node: Any) -> set[str]:
-    """Every symbol name and bound name occurring in *node*."""
-    found: set[str] = set()
-
-    def on_node(n: Any) -> None:
-        match n:
-            case _NameTerm() | Variable() | Constant() | StructuralVariable():
-                found.add(n.name)
-            case Forall() | Exists():
-                found.update(n.var_names)
-
-    _walk_ast(node, on_node)
-    return found
 
 
 def _fresh_name(base: str, used: set[str]) -> str:
@@ -263,64 +251,22 @@ def _apply_call_axes(root: Any, axes: list[str], sym_name: str) -> None:
     return None
 
 
-# Sort and axis inference on the unresolved AST (to validate definition calls)
+# Sorts and axes of raw subtrees, read from a resolved copy
 
-def _call_target(name: str, sig: Any) -> Any:
-    """The function, predicate or definition called *name*, or ``None``."""
-    return sig.functions.get(name) or sig.predicates.get(name) or sig.definitions.get(name)
-
-
-def _sort_name(term: Any, sig: Any) -> str | None:
-    """The sort of *term*, or ``None`` if it can't be inferred."""
-    match term:
-        case TermFormula():
-            return _sort_name(term.term, sig)
-        case FormulaTerm() | Formula():
-            return "Bool"
-        case TermAxisSelect():
-            return _sort_name(term.base_term, sig)
-        case _CallTerm():
-            target = _call_target(term.symbol, sig)
-            out = target.output_sort if target is not None else None
-            return out.name if out is not None else None
-        case Constant() | Variable():
-            return term.symbol.sort.name
-        case StructuralVariable():
-            sort = term.symbol.dimension.sort
-            return sort.name if sort is not None else None
-        case _NameTerm():
-            sym = sig.constants.get(term.name) or sig.variables.get(term.name)
-            return sym.sort.name if sym is not None else None
-    return None
+def _sort_of(raw: Any, sig: Any) -> str | None:
+    """The sort of the expanded raw subtree *raw*, from the symbols of a resolved copy."""
+    return _sort_name(_resolve(raw, sig))
 
 
-def _axis_names(term: Any, sig: Any) -> set[str]:
-    """The structural axis names of *term*."""
-    match term:
-        case TermAxisSelect():
-            return _axis_names(term.base_term, sig) - {term.axis}
-        case _CallTerm() | _CallFormula():
-            name, axes = term.symbol, term.output_axes
-            arg_axes = set().union(*(_axis_names(a, sig) for a in term.args))
-            target = _call_target(name, sig)
-            if target is None:
-                return arg_axes | set(axes or ())
-            consumed = {d.name for d in target.input_dims}
-            kept = {a for a in arg_axes if _axis_dimension_name(a, sig) not in consumed}
-            return kept | (set(axes) if axes else {d.name for d in target.output_dims})
-        case StructuralVariable():
-            return {term.name}
-        case Variable() | Constant() | _NameTerm():
-            if term.axis_annotations:
-                return set(term.axis_annotations)
-            sym = term.symbol if isinstance(term, (Variable, Constant)) else (
-                sig.variables.get(term.name) or sig.constants.get(term.name))
-            return {d.name for d in sym.dims} if sym is not None else set()
-    return set().union(*(_axis_names(c, sig) for c in _child_nodes(term)))
+def _axes_of(raw: Any, sig: Any) -> dict[str, str]:
+    """The free structural axes of the expanded raw subtree *raw*, mapped to the names of
+    their dimensions, from a resolved copy."""
+    return {name: dim.name if dim is not None else _dimension_name(name, sig)
+            for name, dim in _resolve(raw, sig)._axis_dimensions().items()}
 
 
-def _axis_dimension_name(axis: str, sig: Any) -> str:
-    """The dimension of *axis* (a structural variable or alias); *axis* itself if unknown."""
+def _dimension_name(axis: str, sig: Any) -> str:
+    """The dimension of the structural variable (or alias) *axis*; *axis* itself if unknown."""
     dim = sig.dimension_of(axis)
     return dim.name if dim is not None else axis
 
@@ -334,7 +280,7 @@ def _validate_definition_call(sym_name: str, defn: Any, args: list[Any], sig: An
         )
 
     for i, (arg, expected_sort) in enumerate(zip(args, defn.input_sorts, strict=False)):
-        actual_sort = _sort_name(arg, sig)
+        actual_sort = _sort_of(arg, sig)
         if actual_sort is None:
             raise TypeError(
                 f"Definition '{sym_name}': cannot infer sort of argument {i} "
@@ -347,8 +293,8 @@ def _validate_definition_call(sym_name: str, defn: Any, args: list[Any], sig: An
             )
 
     if defn.input_dims:
-        present_axis_names = set().union(*(_axis_names(a, sig) for a in args))
-        present_dim_names = {_axis_dimension_name(ax, sig) for ax in present_axis_names}
+        present = {name: dim for a in args for name, dim in _axes_of(a, sig).items()}
+        present_axis_names, present_dim_names = set(present), set(present.values())
         missing = [d.name for d in defn.input_dims if d.name not in present_dim_names]
         if missing:
             raise ValueError(
@@ -361,7 +307,7 @@ def _validate_definition_call(sym_name: str, defn: Any, args: list[Any], sig: An
 def _validate_definition_output(sym_name: str, defn: Any, expanded: Any, sig: Any) -> None:
     if defn.output_sort is None:
         return
-    actual_sort = _sort_name(as_term(expanded), sig)
+    actual_sort = _sort_of(as_term(expanded), sig)
     if actual_sort is None:
         raise TypeError(
             f"Definition '{sym_name}': cannot infer output sort to validate expected "
@@ -390,11 +336,11 @@ def _annotate_argument(arg: Any, axes: list[str], sig: Any) -> Any:
     if isinstance(arg, (_NameTerm, Variable, Constant, StructuralVariable)):
         arg.axis_annotations = list(axes)
         return arg
-    free = _axis_names(arg, sig)
+    free = _axes_of(arg, sig)
     mapping: dict[str, str] = {}
     for axis in axes:
-        dim = _axis_dimension_name(axis, sig)
-        over_dim = sorted(f for f in free if _axis_dimension_name(f, sig) == dim)
+        dim = _dimension_name(axis, sig)
+        over_dim = sorted(f for f, d in free.items() if d == dim)
         if len(over_dim) != 1 or over_dim[0] in mapping:
             raise ValueError(
                 f"Cannot name an axis of '{arg}' '{axis}': it has {len(over_dim)} free "
@@ -429,7 +375,6 @@ def _parameter_subst(sym_name: str, defn: Any, args: list[Any], body_ast: Any, s
 
 def _instantiate(sym_name: str, defn: Any, args: list[Any], axes: list[str] | None, sig: Any) -> Any:
     """The body of *defn* with *args* substituted for its parameters."""
-    from sltn.parse.pipeline import parse_raw
     _validate_definition_call(sym_name, defn, args, sig)
     body_ast = parse_raw(defn.body, sig, "any")
     subst = _parameter_subst(sym_name, defn, args, body_ast, sig)

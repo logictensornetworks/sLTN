@@ -1,16 +1,16 @@
-"""Focused tests for sltn.fol.definitions: definition expansion edge cases not
+"""Focused tests for sltn.parse.definitions: definition expansion edge cases not
 already exercised indirectly via test_signature.py's `sig.define(...)` calls.
 """
 import pytest
 
 from sltn import Signature
-from sltn.fol.definitions import (
-    _collect_all_structural_axis_strings, _resolve_dst_clash_with_struct_quantifiers,
+from sltn.fol.formula import KB, And, AtomicFormula, Or
+from sltn.parse.definitions import (
+    _collect_all_structural_axis_strings,
+    _resolve_dst_clash_with_struct_quantifiers,
 )
-from sltn.fol.formula import And, Or, KB, AtomicFormula
-from sltn.parse.pipeline import parse_raw
+from sltn.parse.parser import parse_raw
 from sltn.parse.tokenizer import _base_name_of
-
 
 # ---------------------------------------------------------------------------
 # _base_name_of
@@ -242,6 +242,7 @@ def test_define_warns_about_an_unused_parameter():
 ])
 def test_definition_matches_hand_expansion(name, params, body, use, by_hand):
     import torch
+
     from sltn import Interpretation, Type
     torch.manual_seed(0)
     sig = Signature("by_hand")
