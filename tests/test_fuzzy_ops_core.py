@@ -379,3 +379,34 @@ def test_aggregmin_aggregmax_reject_k_below_one() -> None:
         fuzzy_ops.AggregMin(bottom_k=0)
     with pytest.raises(ValueError, match="at least 1"):
         fuzzy_ops.AggregMax()(torch.rand(3), dim=0, top_k=0)
+
+
+
+
+@pytest.mark.parametrize("cls, component, args", [
+    (fuzzy_ops.AggregPMeanError, "agg_op", (torch.tensor([1.0, 0.5]),)),
+    (fuzzy_ops.OrProbSum, "and_op", (torch.tensor(0.5), torch.tensor(0.5))),
+    (fuzzy_ops.OrLuk, "and_op", (torch.tensor(1.0), torch.tensor(0.0))),
+    (fuzzy_ops.ImpliesReichenbach, "and_op", (torch.tensor(0.0), torch.tensor(0.0))),
+    (fuzzy_ops.ImpliesLuk, "and_op", (torch.tensor(0.0), torch.tensor(0.0))),
+])
+@pytest.mark.parametrize("setting, value", [("eps", 0.1), ("stable", False)])
+def test_settings_of_a_dual_are_those_of_its_component(cls, component, args, setting, value):
+    # The settings were copied into the component at construction, so assigning them
+    # on the dual afterwards changed nothing. They now exist on the component only.
+    op = cls()
+    with pytest.raises(AttributeError):
+        setattr(op, setting, value)
+    setattr(getattr(op, component), setting, value)
+    assert getattr(op, setting) == value
+    assert op(*args).item() == pytest.approx(cls(**{setting: value})(*args).item(), abs=1e-7)
+    assert f"{setting}={value}" in repr(op)
+
+
+@pytest.mark.parametrize("p", [-1, 0.5, 2])
+def test_pmean_error_is_the_dual_of_pmean(p):
+    xs = torch.tensor([[0.0, 0.3, 0.9], [0.5, 1.0, 0.2]])
+    mask = torch.tensor([[1.0, 0.0, 1.0], [1.0, 1.0, 0.5]])
+    dual = fuzzy_ops.AggregDual(fuzzy_ops.AggregPMean(p=p))
+    for kwargs in ({"dim": 1}, {"dim": 1, "mask": mask}):
+        assert torch.allclose(dual(xs, **kwargs), fuzzy_ops.AggregPMeanError(p=p)(xs, **kwargs))

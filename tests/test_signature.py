@@ -744,7 +744,7 @@ def test_typed_struct_var_validates_trailing_feature_shape():
     interp = Interpretation(sig)
     interp["Scalar"] = Real
 
-    with pytest.raises(ValueError, match="expects feature shape"):
+    with pytest.raises(ValueError, match=r"Shape mismatch for structural variable 't': expected \[T, 1\] .*got \(5,\)"):
         interp["t"] = torch.linspace(0.0, 1.0, steps=5)
 
 

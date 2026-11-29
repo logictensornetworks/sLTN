@@ -290,14 +290,9 @@ def kb_backward(
     sat_vals = torch.stack([v.value.reshape(()) for v in interp(clause_list)])
     _check_untrained_parameters(optimizer, interp, sat_vals)
 
-    clause_sats = OrderedDict(
-        (name, sat_val.item())
-        for name, sat_val in zip(formulas.keys(), sat_vals, strict=True)
-    )
-    clause_losses = OrderedDict(
-        (name, 1.0 - sat_val.item())
-        for name, sat_val in zip(formulas.keys(), sat_vals, strict=True)
-    )
+    # One transfer from the device for all the clauses.
+    clause_sats = OrderedDict(zip(formulas.keys(), sat_vals.detach().tolist(), strict=True))
+    clause_losses = OrderedDict((name, 1.0 - sat) for name, sat in clause_sats.items())
 
     # Standard path: single SatAgg loss (no torchjd required)
     if aggregator is None or aggregator == "satagg":

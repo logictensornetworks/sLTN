@@ -9,8 +9,6 @@ DEFAULT_EPS: float = 1e-6
 DEFAULT_STABLE: bool = True
 # Default threshold used by Logic.classical() to binarise atomic truth values.
 DEFAULT_CLASSICAL_THRESHOLD: float = 0.5
-# Experimental, not used by any operator: smooth clamping helpers kept for future work.
-DEFAULT_BETA: float = 10.
 
 
 def pi_0(x, eps=DEFAULT_EPS):
@@ -40,52 +38,3 @@ def safe_div(numerator, denominator):
     the gradient either. Any positive denominator, however small, is used exactly.
     """
     return torch.div(numerator, torch.where(denominator > 0, denominator, torch.ones_like(denominator)))
-
-
-def squareplus(x, beta = DEFAULT_BETA):
-    return 0.5*(x+torch.sqrt(x**2+1/beta))
-
-
-def softplus(x: torch.Tensor, beta: float = DEFAULT_BETA) -> torch.Tensor:
-    return torch.nn.Softplus(beta)(x)
-
-
-def smooth_clamp(x, min=None, max=None, beta = DEFAULT_BETA, smoothing_method="softplus"):
-    """
-    Smooth approximation of torch.clamp(x, min=min, max=max).
-
-    This implementation composes smooth max and smooth min via softplus.
-    As sharpness -> +inf, the function converges pointwise to hard clamp.
-    
-    Args:
-        x: Input tensor.
-        beta: Higher values approach hard clamp; lower values are smoother.
-        min: Lower clamp bound (possibly None).
-        max: Upper clamp bound (possibly None).
-    
-    Returns:
-        Tensor smoothly clamped in [min, max].
-    """
-    if not beta > 0:
-        raise ValueError("beta must be > 0")
-    
-    if smoothing_method == "softplus":
-        smoother = softplus
-    elif smoothing_method == "squareplus":
-        smoother = squareplus
-    else:
-        raise ValueError(f"Unknown smoothing_method: {smoothing_method}")
-    
-    if min is not None and max is not None:
-        if not min < max:
-            raise ValueError("min must be < max")
-        res = max - smoother(max - x, beta) + smoother(min - x, beta)
-        return torch.clamp(res, min, max)
-    elif min is not None:
-        res = min + smoother(x - min, beta)
-        return torch.clamp(res, min=min)
-    elif max is not None:
-        res = max - smoother(max - x, beta)
-        return torch.clamp(res, max=max)
-    else:
-        raise ValueError("At least one of min or max must be specified.")

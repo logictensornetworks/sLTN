@@ -48,7 +48,7 @@ from sltn.interpretation.apply import (
     apply_sat_agg,
 )
 from sltn.interpretation.core.tensor import Tensor
-from sltn.interpretation.core.type import Bool, Type
+from sltn.interpretation.core.type import Bool
 from sltn.interpretation.grounding import (
     _apply_axis_renames,
     _ground_constant,
@@ -295,7 +295,7 @@ class Interpretation(torch.nn.Module):
             elif isinstance(value, (torch.nn.Module, torch.Tensor)):
                 value = value.to(self._device)
         if isinstance(value, torch.Tensor):
-            self._check_tensor_shape(key, value)
+            self._check_layout(key, value)
         reg = _reg_key(key)
         if hasattr(self._grounded, reg):
             delattr(self._grounded, reg)
@@ -310,40 +310,41 @@ class Interpretation(torch.nn.Module):
             self._overrides[key] = value
         return self
 
-    def _check_tensor_shape(self, key: str, tensor: torch.Tensor) -> None:
-        """Raise ``ValueError`` if *tensor*'s feature shape does not match the
-        sort's declared ``Type`` shape.
+    def _check_layout(self, key: str, tensor: torch.Tensor) -> None:
+        """Raise ``ValueError`` unless *tensor* has the layout of a grounding of *key*.
 
-        For a ``VariableSymbol`` the tensor layout is ``[batch, *feature_dims]``;
-        for a ``ConstantSymbol`` it is ``[*feature_dims]`` (or ``[1, *feature_dims]``
-        for a single individual in batch form).  In both cases only the
-        trailing ``len(type.shape)`` dimensions are checked.
+        The layout is ``[batch, *dims, *features]`` for a variable, ``[*dims, *features]``
+        for a constant, ``[positions, *features]`` for a structural variable, and
+        ``[*dims]`` for a structural relation. The features are the shape of the sort's
+        ``Type``; until the sort is grounded, the layout is not checked.
         """
         sig = self.signature
-        sym_obj = sig.constants.get(key) or sig.variables.get(key)
-        if sym_obj is not None:
-            sort = sym_obj.sort
+        if key in sig.structural_relations:
+            kind, axes, sort = "structural relation", sig.structural_relations[key].dims, None
+        elif key in sig.variables:
+            kind, axes, sort = "variable", ["batch", *sig.variables[key].dims], sig.variables[key].sort
+        elif key in sig.constants:
+            kind, axes, sort = "constant", sig.constants[key].dims, sig.constants[key].sort
         elif key in sig.structural_variables:
-            sort = sig.structural_variables[key].dimension.sort
+            dim = sig.structural_variables[key].dimension
+            kind, axes, sort = "structural variable", [dim], dim.sort
         else:
-            sort = None
-        sort_type = self._get_grounding(sort.name) if sort is not None else None
-        if not isinstance(sort_type, Type):
             return
-        expected = tuple(sort_type.shape)
-        n = len(expected)
-        if tensor.ndim < n:
+        features: tuple[int, ...] = ()
+        if sort is not None:
+            sort_type = _resolve_sort_type(sort, self)
+            if sort_type is None:
+                return
+            features = tuple(sort_type.shape)
+        n = len(axes)
+        if tensor.ndim != n + len(features) or tuple(tensor.shape[n:]) != features:
+            names = [a if isinstance(a, str) else a.name for a in axes]
+            parts = ["the batch" if a == "batch" else f"the axis over {a}" for a in names]
+            if sort is not None:
+                parts.append(f"the shape {features} of sort '{sort.name}'")
             raise ValueError(
-                f"Shape mismatch for '{key}': sort '{sort.name}' expects feature "
-                f"shape {expected}, but tensor has only {tensor.ndim} dimension(s) "
-                f"(full shape: {tuple(tensor.shape)})."
-            )
-        actual = tuple(tensor.shape[-n:])
-        if actual != expected:
-            raise ValueError(
-                f"Shape mismatch for '{key}': sort '{sort.name}' expects feature "
-                f"shape {expected}, but tensor has trailing shape {actual} "
-                f"(full shape: {tuple(tensor.shape)})."
+                f"Shape mismatch for {kind} '{key}': expected [{', '.join(names + list(map(str, features)))}] "
+                f"({', '.join(parts)}), got {tuple(tensor.shape)}."
             )
 
     def __setitem__(self, sym: str | Symbol, value: Any) -> None:

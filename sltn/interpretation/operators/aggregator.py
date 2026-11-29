@@ -218,21 +218,43 @@ class AggregPMean(AggregationOperator):
             return torch.pow(mean_val, 1 / p)
 
 
-class AggregPMeanError(AggregationOperator):
-    """pMeanError fuzzy aggregation operator.
+class AggregDual(AggregationOperator):
+    """The dual of an aggregator: ``1 - agg_op(1 - xs)``, as ∀ x φ = ¬∃ x ¬φ.
 
-    Defined as ``1 - pMean(1 - xs)``.
+    Its settings are those of ``agg_op``.
     """
+
+    def __init__(self, agg_op: AggregationOperator) -> None:
+        self.agg_op = agg_op
+
+    @property
+    def stable(self):
+        """``stable`` of ``agg_op``. Read-only: set it on ``agg_op``."""
+        return self.agg_op.stable
+
+    @property
+    def eps(self):
+        """``eps`` of ``agg_op``. Read-only: set it on ``agg_op``."""
+        return self.agg_op.eps
+
+    def __repr__(self):
+        return f"AggregDual(agg_op={self.agg_op})"
+
+    def __call__(self, xs, dim=None, keepdim=False, mask=None, **kwargs):
+        return 1. - self.agg_op(1. - xs, dim=dim, keepdim=keepdim, mask=mask, **kwargs)
+
+
+class AggregPMeanError(AggregDual):
+    """pMeanError fuzzy aggregation operator, the dual of :class:`AggregPMean`:
+    ``1 - pMean(1 - xs)``."""
+
     def __init__(self, p=2, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
-        self.p = p
-        self.stable = stable
-        self.eps = eps
-        self._pmean_op = AggregPMean(p=p, stable=stable, eps=eps)
+        super().__init__(AggregPMean(p=p, stable=stable, eps=eps))
+
+    @property
+    def p(self):
+        """``p`` of the pMean. Read-only: set it on ``agg_op``."""
+        return self.agg_op.p
 
     def __repr__(self):
         return f"AggregPMeanError(p={self.p}, stable={self.stable}, eps={self.eps})"
-
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, p=None, stable=None):
-        p_call      = self.p      if p      is None else p
-        stable_call = self.stable if stable is None else stable
-        return 1. - self._pmean_op(1. - xs, dim=dim, keepdim=keepdim, mask=mask, p=p_call, stable=stable_call)

@@ -1,77 +1,8 @@
-"""
-Unit tests for the exact (non-smoothed) fuzzy operators and for the experimental,
-unexported ``smooth_clamp`` helper kept in ``operators/utils.py``.
-"""
+"""Unit tests for the exact (non-smoothed) fuzzy operators."""
 
 import pytest
 import torch
 from sltn.interpretation.operators import ImpliesGodel, ImpliesGoguen, AndLuk, OrLuk, ImpliesLuk
-from sltn.interpretation.operators.utils import smooth_clamp
-
-# ---------------------------------------------------------------------------
-# smooth_clamp
-# ---------------------------------------------------------------------------
-
-def test_smooth_clamp_output_bounds():
-    """smooth_clamp keeps output in [0, 1]."""
-    x = torch.tensor([-10.0, -1.0, 0.0, 0.5, 1.0, 10.0])
-    y = smooth_clamp(x, min=0.0, max=1.0)
-
-    assert torch.all(y >= 0.0), "smooth_clamp output should be >= 0"
-    assert torch.all(y <= 1.0), "smooth_clamp output should be <= 1"
-
-
-def test_smooth_clamp_gradient_nonzero_everywhere():
-    """Gradients are non-zero in the active region (key property)."""
-    x = torch.tensor([-2.0, -0.5, 0.0, 0.5, 1.0, 1.5], requires_grad=True)
-    y = smooth_clamp(x, min=0.0, max=1.0)
-    loss = y.sum()
-    loss.backward()
-    assert x.grad is not None, "Gradients should exist"
-    assert x.grad[2] != 0.0, "Gradient at x=0 should be non-zero"
-    assert x.grad[3] != 0.0, "Gradient at x=0.5 should be non-zero"
-    assert x.grad[4] != 0.0, "Gradient at x=1 should be non-zero"
-    assert x.grad[5] != 0.0, "Gradient at x=1.5 should be non-zero"
-
-
-def test_smooth_clamp_monotonicity():
-    """smooth_clamp is monotonically increasing."""
-    x = torch.linspace(-10, 10, 100)
-    y = smooth_clamp(x, min=0.0, max=1.0)
-
-    diffs = y[1:] - y[:-1]
-    assert torch.all(diffs >= -1e-6), "smooth_clamp should be monotonically increasing"
-
-
-def test_smooth_clamp_approaches_hard_clamp_as_beta_increases():
-    """smooth_clamp converges to torch.clamp for large beta."""
-    x = torch.tensor([-2.0, -0.1, 0.2, 0.8, 1.3, 4.0])
-    hard = torch.clamp(x, min=0.0, max=1.0)
-    smooth = smooth_clamp(x, min=0.0, max=1.0, beta=200.0)
-    assert torch.allclose(smooth, hard, atol=5e-3), \
-        "smooth_clamp should converge to hard clamp for large beta"
-
-
-def test_smooth_clamp_beta_parameter():
-    """The beta parameter affects the transition steepness."""
-    x = torch.tensor([-0.2, 0.2, 0.8, 1.2])
-
-    y_sharp = smooth_clamp(x, min=0.0, max=1.0, beta=50.0)
-    y_smooth = smooth_clamp(x, min=0.0, max=1.0, beta=1.0)
-
-    assert not torch.allclose(y_sharp, y_smooth), \
-        "Different beta values should produce different values"
-
-
-def test_smooth_clamp_no_nan_inf():
-    """smooth_clamp doesn't produce NaN or Inf for extreme inputs."""
-    extreme_values = torch.tensor([-1e6, -1e3, 0.0, 1e3, 1e6], dtype=torch.float32)
-    result = smooth_clamp(extreme_values, min=0.0, max=1.0)
-
-    assert not torch.isnan(result).any(), "smooth_clamp should not produce NaN"
-    assert not torch.isinf(result).any(), "smooth_clamp should not produce Inf"
-
-
 
 # ---------------------------------------------------------------------------
 # Operators carry no smoothing options
@@ -82,11 +13,6 @@ def test_smooth_clamp_no_nan_inf():
 def test_operators_reject_smoothing_options(cls, kw):
     with pytest.raises(TypeError):
         cls(**{kw: 1})
-
-
-def test_smooth_clamp_not_exported():
-    import sltn.interpretation.operators as ops
-    assert not hasattr(ops, "smooth_clamp") or "smooth_clamp" not in ops.__all__
 
 
 def test_godel_and_goguen_are_exact():

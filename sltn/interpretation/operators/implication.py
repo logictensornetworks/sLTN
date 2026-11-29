@@ -11,11 +11,23 @@ from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0
 class ImpliesDual(BinaryConnectiveOperator):
     """
     Given a conjunction and a negation, return the implication A -> B = not (A and not B)
+
+    Its settings are those of its conjunction ``and_op``.
     """
     def __init__(self, and_op: BinaryConnectiveOperator, neg_op: UnaryConnectiveOperator):
-        
+
         self.and_op = and_op
         self.neg_op = neg_op
+
+    @property
+    def stable(self):
+        """``stable`` of the conjunction. Read-only: set it on ``and_op``."""
+        return self.and_op.stable
+
+    @property
+    def eps(self):
+        """``eps`` of the conjunction. Read-only: set it on ``and_op``."""
+        return self.and_op.eps
 
     def __repr__(self) -> str:
         return f"ImpliesDual(and_op={self.and_op}, neg_op={self.neg_op})"
@@ -42,8 +54,6 @@ class ImpliesReichenbach(ImpliesDual):
     """
     def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
         super().__init__(and_op=AndProd(stable=stable, eps=eps), neg_op=NotStandard())
-        self.stable = stable
-        self.eps = eps
 
     def __repr__(self) -> str:
         return f"ImpliesReichenbach(stable={self.stable}, eps={self.eps})"
@@ -55,8 +65,6 @@ class ImpliesLuk(ImpliesDual):
     """
     def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
         super().__init__(and_op=AndLuk(stable=stable, eps=eps), neg_op=NotStandard())
-        self.stable = stable
-        self.eps = eps
 
     def __repr__(self) -> str:
         return f"ImpliesLuk(stable={self.stable}, eps={self.eps})"

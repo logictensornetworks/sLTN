@@ -1,4 +1,6 @@
 """Tests for signature validation, axis-name checks, quantifiers, and Interpretation groundings."""
+import re
+
 import sltn
 import pytest
 import torch
@@ -392,3 +394,40 @@ def test_guard_without_successor_gives_quantifier_neutral(quantifier, last):
     i["next"] = torch.diag(torch.ones(3), 1)
     out = i(f"{quantifier} t1 | next(t, t1): P(c[t], c[t1])")
     assert out.value[-1].item() == last
+
+
+@pytest.fixture
+def layout_interp():
+    sig = Signature("layout")
+    sig.sort("S")
+    sig.dimension("T")
+    sig.structural_variable("t", "T")
+    sig.variable("x", "S")
+    sig.variable("w", "S", dims=["T"])
+    sig.constant("c", "S")
+    sig.constant("k", "S", dims=["T", "T"])
+    sig.structural_relation("next", ["T", "T"])
+    interp = Interpretation(sig)
+    interp["S"] = sltn.Type("S", shape=(2,))
+    return interp
+
+
+@pytest.mark.parametrize("name, shape, expected", [
+    ("x", (3,), "[batch, 2]"),
+    ("w", (3, 2), "[batch, T, 2]"),            # the axis over T is missing
+    ("c", (1, 2), "[2]"),                      # a constant has no batch axis
+    ("k", (5, 2), "[T, T, 2]"),
+    ("next", (5,), "[T, T]"),
+])
+def test_grounding_with_the_wrong_layout_is_rejected(layout_interp, name, shape, expected):
+    # These were accepted, and failed at evaluation with "Number of tensor dims (2) does
+    # not match number of Axis objects (3)", naming neither the symbol nor the layout.
+    with pytest.raises(ValueError, match=rf"Shape mismatch for .* '{name}': expected {re.escape(expected)} \("):
+        layout_interp[name] = torch.rand(shape)
+
+
+@pytest.mark.parametrize("name, shape", [
+    ("x", (3, 2)), ("w", (3, 5, 2)), ("c", (2,)), ("k", (5, 5, 2)), ("next", (5, 5)),
+])
+def test_grounding_with_the_right_layout_is_accepted(layout_interp, name, shape):
+    layout_interp[name] = torch.rand(shape)
