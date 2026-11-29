@@ -58,7 +58,7 @@ from sltn.interpretation.grounding import (
     _variable_denotation,
 )
 from sltn.interpretation.logic import Logic
-from sltn.parse.resolve import _unsorted_structural_variable_error
+from sltn.parse.resolve import unsorted_structural_variable_error
 from sltn.signature import FunctionSymbol, PredicateSymbol, Signature, Symbol
 
 # Axis names of variables fixed by enclosing diagonal quantifiers: inside 'forall (x, y)',
@@ -278,7 +278,7 @@ class Interpretation(torch.nn.Module):
             )
         struct_var = self.signature.structural_variables.get(key)
         if struct_var is not None and struct_var.dimension.sort is None:
-            raise _unsorted_structural_variable_error(struct_var, "grounded")
+            raise unsorted_structural_variable_error(struct_var, "grounded")
         self._check_data_grounding(key, value)
         if self._device is not None:
             if isinstance(value, torch.nn.Parameter):

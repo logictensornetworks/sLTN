@@ -19,7 +19,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from sltn.parse.tokenizer import RESERVED_NAMES as _RESERVED_NAMES
-from sltn.parse.tokenizer import _base_name_of, is_identifier
+from sltn.parse.tokenizer import base_name_of, is_identifier
 from sltn.signature.symbols import (
     ConstantSymbol,
     Definition,
@@ -182,7 +182,7 @@ class Signature:
         kind can be named so, and a variable ``x`` can't be declared once a symbol
         ``x1`` is. A suffixed name whose base is not a variable (``L2``) is free.
         """
-        base = _base_name_of(name)
+        base = base_name_of(name)
         if base != name and self._is_declared_variable(base):
             raise ValueError(
                 f"'{name}' is reserved as an alias of the variable '{base}' (aliases such as "
@@ -192,7 +192,7 @@ class Signature:
             return
         clashes = sorted(
             n for store in self._registries().values() for n in store
-            if n != name and self.alias_base(n) is None and _base_name_of(n) == name
+            if n != name and self.alias_base(n) is None and base_name_of(n) == name
         )
         if clashes:
             raise ValueError(
@@ -400,12 +400,12 @@ class Signature:
 
     def dimension_of(self, name: str) -> Dimension | None:
         """The dimension of the structural variable *name*, or of the one it's an alias of."""
-        sv = self._structural_variables.get(name) or self._structural_variables.get(_base_name_of(name))
+        sv = self._structural_variables.get(name) or self._structural_variables.get(base_name_of(name))
         return sv.dimension if sv is not None else None
 
     def is_dimension_name(self, name: str) -> bool:
         """Whether *name* is a dimension or looks like an alias of one (``T1``)."""
-        return name in self._dimensions or _base_name_of(name) in self._dimensions
+        return name in self._dimensions or base_name_of(name) in self._dimensions
 
     def alias_base(self, name: str) -> str | None:
         """The base variable of the registered alias *name* (``x1`` → ``x``), or ``None``."""
@@ -417,7 +417,7 @@ class Signature:
         Returns ``None`` if *name* is not an alias of a (structural) variable. No symbol
         of another kind can have such a name (see :meth:`_check_alias_names`).
         """
-        base = _base_name_of(name)
+        base = base_name_of(name)
         if base == name:
             return None
         if base in self._structural_variables:

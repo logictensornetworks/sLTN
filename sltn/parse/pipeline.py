@@ -4,13 +4,13 @@ sltn.parse.pipeline — Entry points of parsing for :class:`~sltn.signature.Sign
 :meth:`Signature.parse` and :meth:`Signature.parse_term` parse a string into a raw
 AST (:mod:`sltn.parse.parser`) and run, in this order:
 
-1. :func:`~sltn.parse.definitions._expand_definitions`     — expand the definitions
-2. :func:`~sltn.parse.resolve._resolve`                     — bind every name to its symbol
-3. :func:`~sltn.parse.checks._check_arguments`              — sorts of arguments and of terms used as formulas
-4. :func:`~sltn.parse.checks._annotate_free_structural_variables` — free structural axes
-5. :func:`~sltn.parse.checks._annotate_free_variables`      — free individual variables
-6. :func:`~sltn.parse.checks._validate_quantifiers`         — names bound by each quantifier
-7. :func:`~sltn.parse.checks._validate_kb_clauses`          — every clause of a KB is closed
+1. :func:`~sltn.parse.definitions.expand_definitions`     — expand the definitions
+2. :func:`~sltn.parse.resolve.resolve_names`                     — bind every name to its symbol
+3. :func:`~sltn.parse.checks.check_arguments`              — sorts of arguments and of terms used as formulas
+4. :func:`~sltn.parse.checks.annotate_free_structural_variables` — free structural axes
+5. :func:`~sltn.parse.checks.annotate_free_variables`      — free individual variables
+6. :func:`~sltn.parse.checks.validate_quantifiers`         — names bound by each quantifier
+7. :func:`~sltn.parse.checks.validate_kb_clauses`          — every clause of a KB is closed
 """
 from __future__ import annotations
 
@@ -26,19 +26,19 @@ from sltn.fol.term import (
     Term,
 )
 from sltn.fol.walk import _child_nodes
-from sltn.parse.definitions import _expand_definitions
+from sltn.parse.definitions import expand_definitions
 from sltn.parse.parser import formula_not_term_error, parse_raw
 
 if TYPE_CHECKING:
     from sltn.signature.signature import Signature
 from sltn.parse.checks import (
-    _annotate_free_structural_variables,
-    _annotate_free_variables,
-    _check_arguments,
-    _validate_kb_clauses,
-    _validate_quantifiers,
+    annotate_free_structural_variables,
+    annotate_free_variables,
+    check_arguments,
+    validate_kb_clauses,
+    validate_quantifiers,
 )
-from sltn.parse.resolve import _resolve
+from sltn.parse.resolve import resolve_names
 
 # Top-level parse / pipeline entry points
 
@@ -71,13 +71,13 @@ def _run_pipeline(ast, sig: Signature):
     """
     with sig.rollback_aliases_on_error():
         if sig.definitions:
-            ast = _expand_definitions(ast, sig)
-        ast = _resolve(ast, sig)
-        _check_arguments(ast)
-        _annotate_free_structural_variables(ast, sig)
-        _annotate_free_variables(ast, sig)
-        _validate_quantifiers(ast, sig)
-        _validate_kb_clauses(ast)
+            ast = expand_definitions(ast, sig)
+        ast = resolve_names(ast, sig)
+        check_arguments(ast)
+        annotate_free_structural_variables(ast, sig)
+        annotate_free_variables(ast, sig)
+        validate_quantifiers(ast, sig)
+        validate_kb_clauses(ast)
     return ast
 
 

@@ -10,10 +10,10 @@ from sltn.parse.definitions import (
     _resolve_dst_clash_with_struct_quantifiers,
 )
 from sltn.parse.parser import parse_raw
-from sltn.parse.tokenizer import _base_name_of
+from sltn.parse.tokenizer import base_name_of
 
 # ---------------------------------------------------------------------------
-# _base_name_of
+# base_name_of
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
@@ -29,7 +29,7 @@ from sltn.parse.tokenizer import _base_name_of
     ],
 )
 def test_base_name_of(name, expected):
-    assert _base_name_of(name) == expected
+    assert base_name_of(name) == expected
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ from sltn.interpretation.apply import _apply_batch_callable
 from sltn.interpretation.core.axis import Axis
 from sltn.interpretation.core.tensor import Tensor
 from sltn.interpretation.core.type import Bool, Real, Type
-from sltn.parse.tokenizer import _base_name_of
+from sltn.parse.tokenizer import base_name_of
 from sltn.signature import FunctionSymbol, PredicateSymbol
 
 if TYPE_CHECKING:
@@ -169,7 +169,7 @@ class _SymbolProxy:
         for inp in inputs:
             for axis in inp.structural_axes:
                 dim = sig.dimension_of(axis.name)
-                base = dim.name if dim is not None else _base_name_of(axis.name)
+                base = dim.name if dim is not None else base_name_of(axis.name)
                 r = rank.get(axis.name, rank.get(base))
                 if r is not None:
                     found[axis.name] = r

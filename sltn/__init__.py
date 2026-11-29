@@ -61,7 +61,7 @@ from sltn.signature import (
 )
 from sltn.tools.optim import kb_backward, kb_describe, kb_eval
 
-__all__ = [
+__all__ = [  # noqa: RUF022 -- grouped by topic, as in the comments below
     "__version__",
     # Core
     "Tensor",

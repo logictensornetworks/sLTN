@@ -14,12 +14,12 @@ from .type import (
 
 __all__ = [
     "Axis",
-    "Tensor",
-    "Type",
-    "Real",
     "Bool",
+    "Complex",
     "Int",
     "PositiveReal",
-    "Complex",
+    "Real",
+    "Tensor",
+    "Type",
     "product_type",
 ]

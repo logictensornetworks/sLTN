@@ -1,7 +1,7 @@
 """
 sltn.parse.resolve — Name resolution: the raw AST of the parser becomes a resolved one.
 
-:func:`_resolve` returns a new tree in which every name refers to its symbol in the
+:func:`resolve_names` returns a new tree in which every name refers to its symbol in the
 signature. It checks what can be checked from a single node while doing so: axis
 annotations, output annotations and the arguments of structural relations.
 """
@@ -131,7 +131,7 @@ def _relation_argument_names(sym, args: list, sig: Signature) -> tuple[str, ...]
     return tuple(names)
 
 
-def _unsorted_structural_variable_error(sym, action: str) -> TypeError:
+def unsorted_structural_variable_error(sym, action: str) -> TypeError:
     dim = sym.dimension.name
     return TypeError(
         f"Structural variable '{sym.name}' cannot be {action}: its dimension '{dim}' "
@@ -139,7 +139,7 @@ def _unsorted_structural_variable_error(sym, action: str) -> TypeError:
     )
 
 
-def _misused_name_error(name: str, sig: Signature, annotations: list[str] = ()) -> TypeError | None:
+def misused_name_error(name: str, sig: Signature, annotations: list[str] = ()) -> TypeError | None:
     """The error for a bare *name* that is declared, but not as a term.
 
     A bare name is always a term (a variable, constant or structural variable); a
@@ -172,12 +172,12 @@ def _resolve_name(node: _NameTerm, sig: Signature) -> Term:
     match sym:
         case StructuralVariableSymbol():
             if sym.dimension.sort is None:
-                raise _unsorted_structural_variable_error(sym, "used as a term")
+                raise unsorted_structural_variable_error(sym, "used as a term")
             return StructuralVariable(sym, annotations)
         case VariableSymbol() | ConstantSymbol():
             _check_annotation_dimensions(name, sym.dims, annotations, sig)
             return (Variable if isinstance(sym, VariableSymbol) else Constant)(sym, annotations)
-    misused = _misused_name_error(name, sig, annotations)
+    misused = misused_name_error(name, sig, annotations)
     if misused is not None:
         raise misused
     if sig.is_dimension_name(name):
@@ -206,7 +206,7 @@ def _check_bound_names(node: _BoundFormula, sig: Signature) -> None:
             )
 
 
-def _resolve(node: Formula | Term, sig: Signature) -> Formula | Term:
+def resolve_names(node: Formula | Term, sig: Signature) -> Formula | Term:
     """The resolved copy of the raw AST *node*: every name refers to its symbol in *sig*.
 
     An application of a function in formula position, or of a predicate in term
@@ -214,7 +214,7 @@ def _resolve(node: Formula | Term, sig: Signature) -> Formula | Term:
     it is converted like the parser does.
     """
     def r(n: Any) -> Any:
-        return _resolve(n, sig)
+        return resolve_names(n, sig)
 
     match node:
         case _NameTerm():

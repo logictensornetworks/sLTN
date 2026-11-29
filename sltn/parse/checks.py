@@ -4,13 +4,13 @@ sltn.parse.checks — Checks and annotations of ASTs.
 :func:`check_definition_body` checks the parsed body of a definition when it is
 declared. The other passes run, in this order, on every resolved AST:
 
-- :func:`_check_arguments`                    — number and sorts of the arguments, and
+- :func:`check_arguments`                    — number and sorts of the arguments, and
                                                 Bool sort of the terms used as formulas
-- :func:`_annotate_free_structural_variables` — free structural axes of each node, with the
+- :func:`annotate_free_structural_variables` — free structural axes of each node, with the
                                                 checks of consumed axes and selections
-- :func:`_annotate_free_variables`            — free individual variables of each node
-- :func:`_validate_quantifiers`               — names bound by each quantifier
-- :func:`_validate_kb_clauses`                — every clause of a KB is closed
+- :func:`annotate_free_variables`            — free individual variables of each node
+- :func:`validate_quantifiers`               — names bound by each quantifier
+- :func:`validate_kb_clauses`                — every clause of a KB is closed
 """
 from __future__ import annotations
 
@@ -43,8 +43,8 @@ from sltn.fol.term import (
     _CallTerm,
 )
 from sltn.fol.walk import _child_nodes, _names_in, _walk_ast
-from sltn.parse.resolve import _misused_name_error
-from sltn.parse.tokenizer import _base_name_of
+from sltn.parse.resolve import misused_name_error
+from sltn.parse.tokenizer import base_name_of
 from sltn.signature.symbols import PredicateSymbol
 
 if TYPE_CHECKING:
@@ -91,7 +91,7 @@ def _check_consumed_axes(node: Any) -> None:
 
 # Argument validation
 
-def _sort_name(arg: Formula | Term) -> str | None:
+def sort_name(arg: Formula | Term) -> str | None:
     """Sort of a resolved argument; ``None`` when it has none (a structural variable
     over a dimension without a sort)."""
     match arg:
@@ -100,7 +100,7 @@ def _sort_name(arg: Formula | Term) -> str | None:
         case FunctionApplication():
             return arg.symbol.output_sort.name
         case TermAxisSelect():
-            return _sort_name(arg.base_term)
+            return sort_name(arg.base_term)
         case StructuralVariable():
             sort = arg.symbol.dimension.sort
             return sort.name if sort is not None else None
@@ -110,7 +110,7 @@ def _sort_name(arg: Formula | Term) -> str | None:
             return None
 
 
-def _check_arguments(node: Formula | Term) -> None:
+def check_arguments(node: Formula | Term) -> None:
     """Check the number and the sorts of the arguments of every predicate and function,
     and that every term in formula position has sort ``Bool``.
 
@@ -119,9 +119,9 @@ def _check_arguments(node: Formula | Term) -> None:
     innermost mistake is reported: ``Near(embed(x, x))`` reports ``embed``'s arity.
     """
     for child in _child_nodes(node):
-        _check_arguments(child)
+        check_arguments(child)
     if isinstance(node, TermFormula):
-        got = _sort_name(node.term)
+        got = sort_name(node.term)
         if got is not None and got != "Bool":
             raise TypeError(
                 f"'{node.term}' has sort '{got}' and is used as a formula; only terms "
@@ -136,7 +136,7 @@ def _check_arguments(node: Formula | Term) -> None:
                 f"{kind} '{sym.name}' expects {len(expected)} argument(s), got {len(node.args)}, in {node}."
             )
         for i, (arg, sort) in enumerate(zip(node.args, expected, strict=True)):
-            got = _sort_name(arg)
+            got = sort_name(arg)
             if got is not None and got != sort.name:
                 raise TypeError(
                     f"{kind} '{sym.name}': argument {i} has sort '{got}', expected '{sort.name}', in {node}."
@@ -145,7 +145,7 @@ def _check_arguments(node: Formula | Term) -> None:
 
 # Quantifier validation
 
-def _validate_quantifiers(node: Formula | Term, sig: Signature) -> None:
+def validate_quantifiers(node: Formula | Term, sig: Signature) -> None:
     """Validate the names bound by every quantifier, also inside arguments.
 
     - A quantifier must not bind the same name twice (``forall y, y``).
@@ -164,7 +164,7 @@ def _validate_quantifiers(node: Formula | Term, sig: Signature) -> None:
 
 
 def _check_quantifier(node: Any, sig: Signature) -> None:
-    """Check the names bound by *node*, if it is a quantifier (see :func:`_validate_quantifiers`)."""
+    """Check the names bound by *node*, if it is a quantifier (see :func:`validate_quantifiers`)."""
     if not isinstance(node, _BoundFormula):
         return
     duplicates = sorted({v for v in node.var_names if list(node.var_names).count(v) > 1})
@@ -219,7 +219,7 @@ def _check_quantifier(node: Any, sig: Signature) -> None:
 
 # Structural-variable annotation (dimensional calculus)
 
-def _annotate_free_structural_variables(node: Formula | Term, sig: Signature) -> set[str]:
+def annotate_free_structural_variables(node: Formula | Term, sig: Signature) -> set[str]:
     """Recursively annotate every AST node with its free structural-variable set.
 
     Stores the result as ``node._free_structural_variables`` and returns it.
@@ -250,14 +250,14 @@ def _annotate_free_structural_variables(node: Formula | Term, sig: Signature) ->
             dims = set(node._axis_dimensions())
 
         case TermAxisSelect():
-            _annotate_free_structural_variables(node.base_term, sig)
+            annotate_free_structural_variables(node.base_term, sig)
             _check_selection(node.axis, node.base_term)
             base_dims: set[str] = node.base_term._free_structural_variables or set()
             dims = base_dims - {node.axis}
 
         case FunctionApplication():
             for arg in node.args:
-                _annotate_free_structural_variables(arg, sig)
+                annotate_free_structural_variables(arg, sig)
             _check_consumed_axes(node)
             dims = set(node._axis_dimensions())
 
@@ -266,34 +266,34 @@ def _annotate_free_structural_variables(node: Formula | Term, sig: Signature) ->
 
         case AtomicFormula():
             for arg in node.args:
-                _annotate_free_structural_variables(arg, sig)
+                annotate_free_structural_variables(arg, sig)
             _check_consumed_axes(node)
             dims = set(node._axis_dimensions())
 
         case TermFormula():
-            dims = _annotate_free_structural_variables(node.term, sig)
+            dims = annotate_free_structural_variables(node.term, sig)
 
         case FormulaTerm():
-            dims = _annotate_free_structural_variables(node.formula, sig)
+            dims = annotate_free_structural_variables(node.formula, sig)
 
         case FormulaAxisSelect():
-            inner_dims = _annotate_free_structural_variables(node.base_formula, sig)
+            inner_dims = annotate_free_structural_variables(node.base_formula, sig)
             _check_selection(node.axis, node.base_formula)
             dims = inner_dims - {node.axis}
 
         case And() | Or() | Implies() | Equivalent():
-            dl = _annotate_free_structural_variables(node.left, sig)
-            dr = _annotate_free_structural_variables(node.right, sig)
+            dl = annotate_free_structural_variables(node.left, sig)
+            dr = annotate_free_structural_variables(node.right, sig)
             dims = dl | dr
 
         case Not():
-            dims = _annotate_free_structural_variables(node.operand, sig)
+            dims = annotate_free_structural_variables(node.operand, sig)
 
         case _BoundFormula():
             guard_dims: set[str] = set()
             if node.guard is not None:
-                guard_dims = _annotate_free_structural_variables(node.guard, sig)
-            inner_dims = _annotate_free_structural_variables(node.formula, sig)
+                guard_dims = annotate_free_structural_variables(node.guard, sig)
+            inner_dims = annotate_free_structural_variables(node.formula, sig)
             dims = inner_dims | guard_dims
             for vname in node.var_names:
                 if vname in sig.structural_variables:
@@ -302,7 +302,7 @@ def _annotate_free_structural_variables(node: Formula | Term, sig: Signature) ->
         case KB():
             dims = set()
             for clause in node.clauses:
-                dims |= _annotate_free_structural_variables(clause, sig)
+                dims |= annotate_free_structural_variables(clause, sig)
 
         case _:
             dims = set()
@@ -313,24 +313,24 @@ def _annotate_free_structural_variables(node: Formula | Term, sig: Signature) ->
 
 # Free-variable annotation
 
-def _annotate_free_variables(node: Formula | Term, sig: Signature) -> set[str]:
+def annotate_free_variables(node: Formula | Term, sig: Signature) -> set[str]:
     """Recursively annotate every AST node with its set of free FOL variables.
 
-    Unlike :func:`_annotate_free_structural_variables`, this pass needs no
+    Unlike :func:`annotate_free_structural_variables`, this pass needs no
     signature lookups (no alias resolution) — it just eagerly caches, bottom
     up, the exact same result each node's own ``_compute_free_variables()``
     would produce lazily. Stores the result as ``node._free_variables`` and
     returns it. Called by :meth:`Signature.parse` after symbol resolution.
     """
     for child in _child_nodes(node):
-        _annotate_free_variables(child, sig)
+        annotate_free_variables(child, sig)
     node._free_variables = node._compute_free_variables()
     return node._free_variables
 
 
 # KB clause validation (post-annotation)
 
-def _validate_kb_clauses(node: Any) -> None:
+def validate_kb_clauses(node: Any) -> None:
     """Raise ValueError for any KB in *node* whose clauses are not closed."""
     def check(n: Any) -> None:
         if isinstance(n, KB):
@@ -363,12 +363,12 @@ def check_definition_body(name: str, params: list[str], body: Formula | Term, si
         )
     names = _names_in(body)
     for n in sorted(names - set(params)):
-        misused = _misused_name_error(n, sig) if n in sig.predicates else None
+        misused = misused_name_error(n, sig) if n in sig.predicates else None
         if misused is not None:
             raise misused
     for n in sorted(called | (names - set(params))):
         # An alias of a parameter (U1 for U) becomes the alias of the argument.
-        if n in sig.definitions or _base_name_of(n) in params:
+        if n in sig.definitions or base_name_of(n) in params:
             continue
         try:
             sig.get(n)

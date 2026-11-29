@@ -2,7 +2,7 @@
 sltn.parse.definitions — Expansion of definitions, the first pass of the parse pipeline.
 
 A :class:`~sltn.signature.Definition` is a named macro declared via
-:meth:`Signature.define`.  This module provides :func:`_expand_definitions`,
+:meth:`Signature.define`.  This module provides :func:`expand_definitions`,
 which walks the raw AST produced by the parser and substitutes every
 definition call with the corresponding body, renaming body quantifiers that
 would capture an individual variable of the arguments. The sorts and axes of
@@ -38,10 +38,10 @@ from sltn.fol.term import (
     _NameTerm,
 )
 from sltn.fol.walk import _child_nodes, _names_in, _walk_ast
-from sltn.parse.checks import _sort_name
+from sltn.parse.checks import sort_name
 from sltn.parse.parser import parse_raw
-from sltn.parse.resolve import _resolve
-from sltn.parse.tokenizer import _base_name_of
+from sltn.parse.resolve import resolve_names
+from sltn.parse.tokenizer import base_name_of
 
 # Definition expansion
 
@@ -255,14 +255,14 @@ def _apply_call_axes(root: Any, axes: list[str], sym_name: str) -> None:
 
 def _sort_of(raw: Any, sig: Any) -> str | None:
     """The sort of the expanded raw subtree *raw*, from the symbols of a resolved copy."""
-    return _sort_name(_resolve(raw, sig))
+    return sort_name(resolve_names(raw, sig))
 
 
 def _axes_of(raw: Any, sig: Any) -> dict[str, str]:
     """The free structural axes of the expanded raw subtree *raw*, mapped to the names of
     their dimensions, from a resolved copy."""
     return {name: dim.name if dim is not None else _dimension_name(name, sig)
-            for name, dim in _resolve(raw, sig)._axis_dimensions().items()}
+            for name, dim in resolve_names(raw, sig)._axis_dimensions().items()}
 
 
 def _dimension_name(axis: str, sig: Any) -> str:
@@ -323,7 +323,7 @@ def _validate_definition_output(sym_name: str, defn: Any, expanded: Any, sig: An
 def _is_individual(name: str, sig: Any) -> bool:
     if name in sig.structural_variables or name in sig.dimensions:
         return False
-    return name in sig.variables or _base_name_of(name) in sig.variables
+    return name in sig.variables or base_name_of(name) in sig.variables
 
 
 def _annotate_argument(arg: Any, axes: list[str], sig: Any) -> Any:
@@ -360,7 +360,7 @@ def _parameter_subst(sym_name: str, defn: Any, args: list[Any], body_ast: Any, s
     subst: dict[str, Any] = dict(zip(defn.params, args, strict=True))
     declared = _declared_names(sig)
     for name in _names_in(body_ast):
-        base = _base_name_of(name)
+        base = base_name_of(name)
         if name in subst or base not in defn.params or name in declared:
             continue
         arg = subst[base]
@@ -385,7 +385,7 @@ def _instantiate(sym_name: str, defn: Any, args: list[Any], axes: list[str] | No
     return expanded
 
 
-def _expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> Any:
+def expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> Any:
     """Recursively expand the definitions of *sig* (syntactic abbreviations) in a formula/term AST.
 
     A call of a definition, :class:`~sltn.fol.formula._CallFormula` in formula position
@@ -399,13 +399,13 @@ def _expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> A
     definitions = sig.definitions
 
     def expand(n: Any) -> Any:
-        return _expand_definitions(n, sig, _active)
+        return expand_definitions(n, sig, _active)
 
     def expand_body(name: str, body: Any) -> Any:
         if name in _active:
             cycle = " -> ".join((*_active[_active.index(name):], name))
             raise ValueError(f"Definitions are recursive: {cycle}. A definition cannot refer to itself.")
-        return _expand_definitions(body, sig, (*_active, name))
+        return expand_definitions(body, sig, (*_active, name))
 
     match node:
         case _NameTerm() | Variable() | Constant() | StructuralVariable():
