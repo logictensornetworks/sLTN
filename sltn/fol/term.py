@@ -244,7 +244,7 @@ class _CallTerm(Term):
     """Unresolved call ``f(t₁, …, tₙ)[out_axes]`` — produced by the parser.
 
     ``symbol`` is always a plain string name.  The parse pipeline's
-    :func:`~sltn.parse.pipeline._resolve` step replaces it with a
+    :func:`~sltn.parse.resolve._resolve` step replaces it with a
     :class:`FunctionApplication`.
 
     ``output_axes`` — optional list of explicit output structural axis names from
@@ -290,7 +290,7 @@ class FunctionApplication(Term):
     """A resolved function application in term position: f(t₁, …, tₙ)[out_axes].
 
     ``symbol`` is always a :class:`~sltn.signature.symbols.FunctionSymbol` object (set
-    during symbol resolution — see :func:`~sltn.parse.pipeline._resolve`).
+    during symbol resolution — see :func:`~sltn.parse.resolve._resolve`).
 
     ``output_axes`` — optional list of explicit output structural-variable names
     from the ``f(args)[t, s]`` annotation syntax, matching the symbol's declared

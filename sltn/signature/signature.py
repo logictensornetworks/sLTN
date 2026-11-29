@@ -356,9 +356,10 @@ class Signature:
             )
 
         out_sort = self._resolve_sort(output_sort) if output_sort is not None else None
-        from sltn.parse.pipeline import check_definition_body
+        from sltn.parse.checks import check_definition_body
+        from sltn.parse.pipeline import parse_raw
         with self.rollback_aliases_on_error():
-            check_definition_body(name, list(arg_names), formula_body, out_sort, self)
+            check_definition_body(name, list(arg_names), parse_raw(formula_body, self, "any"), self)
 
         self._definitions[name] = Definition(
             name=name,

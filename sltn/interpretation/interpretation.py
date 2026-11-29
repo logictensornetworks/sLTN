@@ -58,7 +58,7 @@ from sltn.interpretation.grounding import (
     _value_to_tensor,
 )
 from sltn.interpretation.logic import Logic
-from sltn.parse.pipeline import _unsorted_structural_variable_error
+from sltn.parse.resolve import _unsorted_structural_variable_error
 from sltn.signature import FunctionSymbol, PredicateSymbol, Signature, Symbol
 
 # Axis names of variables fixed by enclosing diagonal quantifiers: inside 'forall (x, y)',
