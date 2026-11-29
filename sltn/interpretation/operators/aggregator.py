@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import torch
 
-from .base import AggregationOperator
+from .base import AggregationOperator, operator
 from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0, safe_div
 
 
@@ -14,115 +14,99 @@ def _mask_weights(xs, mask):
     return torch.broadcast_tensors(xs, mask.to(xs.dtype))
 
 
-class _AggregExtremum(AggregationOperator):
-    """Base for min/max fuzzy aggregation over the top-k or bottom-k values.
+def _check_k(k: int) -> int:
+    if k < 1:
+        raise ValueError(f"k must be at least 1, got {k}.")
+    return k
 
-    Computes the mean of the *k* extreme values along each requested dimension.
-    When *k* is 1 (default) this is the true min or max.
 
-    A mask only decides whether an entry takes part (weight above 0): soft
-    weights are not used, and the mask receives no gradient.
+def _extremum(xs, dim, keepdim, mask, k: int, largest: bool):
+    """The mean of the *k* largest (or smallest) values over *dim*: the max (min) for k = 1.
 
-    Parameters
-    ----------
-    k : int
-        Number of extreme values to average, at least 1.  Default: 1.
-    largest : bool
-        ``True`` for max (top-k), ``False`` for min (bottom-k).
+    The *k* values are taken over all the reduced dims jointly. A mask only decides
+    whether an entry takes part (weight above 0): soft weights are not used, and the
+    mask receives no gradient.
     """
+    k = _check_k(k)
 
-    def __init__(self, k: int = 1, *, largest: bool) -> None:
-        self.k        = self._check_k(k)
-        self._largest = largest
+    # Normalise dims; None reduces over every dim, as torch.mean does.
+    if dim is None:
+        dims = list(range(xs.ndim))
+    else:
+        dims = [dim] if isinstance(dim, int) else list(dim)
+    dims = sorted(d % xs.ndim for d in dims)
+    kept = [d for d in range(xs.ndim) if d not in dims]
 
-    @staticmethod
-    def _check_k(k: int) -> int:
-        if k < 1:
-            raise ValueError(f"k must be at least 1, got {k}.")
-        return k
+    # Flatten the reduced dims into one trailing dim, so that the k extreme
+    # values are taken over all of them jointly, not one dim at a time.
+    def flatten(t):
+        return t.permute(kept + dims).reshape(*[t.shape[d] for d in kept], -1)
 
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, k=None):
-        k = self.k if k is None else self._check_k(k)
+    flat = flatten(xs)
+    k    = min(k, flat.shape[-1])
 
-        # Normalise dims; None reduces over every dim, as torch.mean does.
-        if dim is None:
-            dims = list(range(xs.ndim))
-        else:
-            dims = [dim] if isinstance(dim, int) else list(dim)
-        dims = sorted(d % xs.ndim for d in dims)
-        kept = [d for d in range(xs.ndim) if d not in dims]
+    if mask is None:
+        vals, _ = torch.topk(flat, k=k, dim=-1, largest=largest, sorted=False)
+        result  = torch.mean(vals, dim=-1)
+    else:
+        # Masked-out entries are filled with -inf / +inf so they are only
+        # selected when fewer than k entries are valid; the mean is then
+        # taken over the valid selected entries only.
+        xs, w = _mask_weights(xs, mask)
+        flat, valid = flatten(xs), flatten(w > 0)
+        fill = float("-inf") if largest else float("inf")
+        vals, idx = torch.topk(torch.where(valid, flat, fill), k=k, dim=-1,
+                               largest=largest, sorted=False)
+        sel   = torch.gather(valid, -1, idx)
+        count = sel.sum(dim=-1)
+        total = torch.where(sel, vals, torch.zeros_like(vals)).sum(dim=-1)
+        result = total / count.clamp(min=1)
 
-        # Flatten the reduced dims into one trailing dim, so that the k extreme
-        # values are taken over all of them jointly, not one dim at a time.
-        def flatten(t):
-            return t.permute(kept + dims).reshape(*[t.shape[d] for d in kept], -1)
-
-        flat = flatten(xs)
-        k    = min(k, flat.shape[-1])
-
-        if mask is None:
-            vals, _ = torch.topk(flat, k=k, dim=-1, largest=self._largest, sorted=False)
-            result  = torch.mean(vals, dim=-1)
-        else:
-            # Masked-out entries are filled with -inf / +inf so they are only
-            # selected when fewer than k entries are valid; the mean is then
-            # taken over the valid selected entries only.
-            xs, w = _mask_weights(xs, mask)
-            flat, valid = flatten(xs), flatten(w > 0)
-            fill = float("-inf") if self._largest else float("inf")
-            vals, idx = torch.topk(torch.where(valid, flat, fill), k=k, dim=-1,
-                                   largest=self._largest, sorted=False)
-            sel   = torch.gather(valid, -1, idx)
-            count = sel.sum(dim=-1)
-            total = torch.where(sel, vals, torch.zeros_like(vals)).sum(dim=-1)
-            result = total / count.clamp(min=1)
-
-        if keepdim:
-            for d in dims:
-                result = result.unsqueeze(d)
-        return result
+    if keepdim:
+        for d in dims:
+            result = result.unsqueeze(d)
+    return result
 
 
-class AggregMin(_AggregExtremum):
+@operator
+class AggregMin(AggregationOperator):
     """Min fuzzy aggregation: mean of the bottom-k values (default k=1 is true min).
 
     Parameters
     ----------
     bottom_k : int
-        Number of smallest values to average.  Default: 1 (true min).
+        Number of smallest values to average, at least 1.  Default: 1 (true min).
     """
+    bottom_k: int = 1
 
-    def __init__(self, bottom_k: int = 1) -> None:
-        super().__init__(k=bottom_k, largest=False)
-        self.bottom_k = bottom_k
-
-    def __repr__(self) -> str:
-        return f"AggregMin(bottom_k={self.bottom_k})"
+    def __post_init__(self) -> None:
+        _check_k(self.bottom_k)
 
     def __call__(self, xs, dim=None, keepdim=False, mask=None, bottom_k=None):
-        return super().__call__(xs, dim=dim, keepdim=keepdim, mask=mask, k=bottom_k)
+        k = self.bottom_k if bottom_k is None else bottom_k
+        return _extremum(xs, dim, keepdim, mask, k, largest=False)
 
 
-class AggregMax(_AggregExtremum):
+@operator
+class AggregMax(AggregationOperator):
     """Max fuzzy aggregation: mean of the top-k values (default k=1 is true max).
 
     Parameters
     ----------
     top_k : int
-        Number of largest values to average.  Default: 1 (true max).
+        Number of largest values to average, at least 1.  Default: 1 (true max).
     """
+    top_k: int = 1
 
-    def __init__(self, top_k: int = 1) -> None:
-        super().__init__(k=top_k, largest=True)
-        self.top_k = top_k
-
-    def __repr__(self) -> str:
-        return f"AggregMax(top_k={self.top_k})"
+    def __post_init__(self) -> None:
+        _check_k(self.top_k)
 
     def __call__(self, xs, dim=None, keepdim=False, mask=None, top_k=None):
-        return super().__call__(xs, dim=dim, keepdim=keepdim, mask=mask, k=top_k)
+        k = self.top_k if top_k is None else top_k
+        return _extremum(xs, dim, keepdim, mask, k, largest=True)
 
 
+@operator
 class AggregGeometricMean(AggregationOperator):
     """Geometric mean fuzzy aggregation operator.
 
@@ -140,13 +124,8 @@ class AggregGeometricMean(AggregationOperator):
     behaves like a normalised product, i.e. a soft ∀.  With a mask it is the
     weighted geometric mean ``exp(sum(w_i * log(x_i)) / sum(w_i))``.
     """
-
-    def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
-        self.stable = stable
-        self.eps = eps
-
-    def __repr__(self):
-        return f"AggregGeometricMean(stable={self.stable}, eps={self.eps})"
+    stable: bool = DEFAULT_STABLE
+    eps: float = DEFAULT_EPS
 
     def __call__(self, xs, dim=None, mask=None, keepdim=False, stable=None):
         stable = self.stable if stable is None else stable
@@ -169,6 +148,7 @@ class AggregGeometricMean(AggregationOperator):
         return torch.exp(mean_log)
 
 
+@operator
 class AggregPMean(AggregationOperator):
     """pMean fuzzy aggregation operator, ``(mean(x_i ** p)) ** (1 / p)``.
 
@@ -177,14 +157,9 @@ class AggregPMean(AggregationOperator):
     geometric mean.  With a mask it is the weighted mean
     ``(sum(w_i * x_i ** p) / sum(w_i)) ** (1 / p)``.
     """
-    def __init__(self, p=2, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
-
-        self.p = p
-        self.stable = stable
-        self.eps = eps
-
-    def __repr__(self):
-        return f"AggregPMean(p={self.p}, stable={self.stable}, eps={self.eps})"
+    p: float = 2
+    stable: bool = DEFAULT_STABLE
+    eps: float = DEFAULT_EPS
 
     def __call__(self, xs, dim=None, keepdim=False, mask=None, p=None, stable=None):
 
@@ -218,27 +193,31 @@ class AggregPMean(AggregationOperator):
             return torch.pow(mean_val, 1 / p)
 
 
+@operator
 class AggregDual(AggregationOperator):
     """The dual of an aggregator: ``1 - agg_op(1 - xs)``, as ∀ x φ = ¬∃ x ¬φ.
 
     Its settings are those of ``agg_op``.
     """
-
-    def __init__(self, agg_op: AggregationOperator) -> None:
-        self.agg_op = agg_op
+    agg_op: AggregationOperator
 
     @property
     def stable(self):
-        """``stable`` of ``agg_op``. Read-only: set it on ``agg_op``."""
+        """``stable`` of ``agg_op``, where it is stored; assigning it sets it there."""
         return self.agg_op.stable
+
+    @stable.setter
+    def stable(self, value):
+        self.agg_op.stable = value
 
     @property
     def eps(self):
-        """``eps`` of ``agg_op``. Read-only: set it on ``agg_op``."""
+        """``eps`` of ``agg_op``, where it is stored; assigning it sets it there."""
         return self.agg_op.eps
 
-    def __repr__(self):
-        return f"AggregDual(agg_op={self.agg_op})"
+    @eps.setter
+    def eps(self, value):
+        self.agg_op.eps = value
 
     def __call__(self, xs, dim=None, keepdim=False, mask=None, **kwargs):
         return 1. - self.agg_op(1. - xs, dim=dim, keepdim=keepdim, mask=mask, **kwargs)
@@ -247,14 +226,19 @@ class AggregDual(AggregationOperator):
 class AggregPMeanError(AggregDual):
     """pMeanError fuzzy aggregation operator, the dual of :class:`AggregPMean`:
     ``1 - pMean(1 - xs)``."""
+    __slots__ = ()
 
     def __init__(self, p=2, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
         super().__init__(AggregPMean(p=p, stable=stable, eps=eps))
 
     @property
     def p(self):
-        """``p`` of the pMean. Read-only: set it on ``agg_op``."""
+        """``p`` of the pMean, where it is stored; assigning it sets it there (e.g. to anneal it)."""
         return self.agg_op.p
+
+    @p.setter
+    def p(self, value):
+        self.agg_op.p = value
 
     def __repr__(self):
         return f"AggregPMeanError(p={self.p}, stable={self.stable}, eps={self.eps})"

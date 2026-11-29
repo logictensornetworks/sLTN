@@ -393,14 +393,28 @@ def test_aggregmin_aggregmax_reject_k_below_one() -> None:
 @pytest.mark.parametrize("setting, value", [("eps", 0.1), ("stable", False)])
 def test_settings_of_a_dual_are_those_of_its_component(cls, component, args, setting, value):
     # The settings were copied into the component at construction, so assigning them
-    # on the dual afterwards changed nothing. They now exist on the component only.
+    # on the dual afterwards changed nothing. They are now stored on the component only,
+    # and assigning them on the dual writes them there.
     op = cls()
-    with pytest.raises(AttributeError):
-        setattr(op, setting, value)
-    setattr(getattr(op, component), setting, value)
+    setattr(op, setting, value)
+    assert getattr(getattr(op, component), setting) == value
     assert getattr(op, setting) == value
     assert op(*args).item() == pytest.approx(cls(**{setting: value})(*args).item(), abs=1e-7)
     assert f"{setting}={value}" in repr(op)
+
+
+def test_p_can_be_annealed_on_every_aggregator_of_a_logic():
+    # Annealing p during training, as in LTN: the read-only p of the duals made
+    # 'logic["∀"].p = 6' raise, while 'logic["∃"].p = 6' worked.
+    from sltn import Interpretation, Signature
+    logic = Interpretation(Signature()).logic
+    xs = torch.tensor([0.2, 0.9, 0.6])
+    for p in (1, 6):
+        for key in ("∀", "∃", "SatAgg"):
+            logic[key].p = p
+        assert logic["∀"](xs).item() == pytest.approx(fuzzy_ops.AggregPMeanError(p=p)(xs).item())
+        assert logic["∃"](xs).item() == pytest.approx(fuzzy_ops.AggregPMean(p=p)(xs).item())
+        assert logic["SatAgg"].agg_op.p == p
 
 
 @pytest.mark.parametrize("p", [-1, 0.5, 2])
@@ -410,3 +424,64 @@ def test_pmean_error_is_the_dual_of_pmean(p):
     dual = fuzzy_ops.AggregDual(fuzzy_ops.AggregPMean(p=p))
     for kwargs in ({"dim": 1}, {"dim": 1, "mask": mask}):
         assert torch.allclose(dual(xs, **kwargs), fuzzy_ops.AggregPMeanError(p=p)(xs, **kwargs))
+
+
+def _every_operator():
+    import inspect
+    from sltn.interpretation.operators.base import AggregationOperator, ConnectiveOperator
+    for name in fuzzy_ops.__all__:
+        cls = getattr(fuzzy_ops, name)
+        if inspect.isclass(cls) and not inspect.isabstract(cls) and issubclass(cls, (ConnectiveOperator, AggregationOperator)):
+            params = inspect.signature(cls.__init__).parameters
+            if "agg_op" in params:
+                yield cls(fuzzy_ops.AggregPMean())
+            elif "implies_op" in params:
+                yield cls(fuzzy_ops.AndProd(), fuzzy_ops.ImpliesReichenbach())
+            elif "and_op" in params:
+                yield cls(fuzzy_ops.AndProd(), fuzzy_ops.NotStandard())
+            else:
+                yield cls()
+
+
+@pytest.mark.parametrize("op", list(_every_operator()), ids=lambda op: type(op).__name__)
+def test_an_operator_rejects_settings_it_does_not_have(op):
+    # Any attribute could be assigned, so a misspelt setting ('esp') or a setting the
+    # operator does not have ('eps' on OrMax, 'p' on AggregMin) was silently ignored.
+    with pytest.raises(AttributeError):
+        op.esp = 0.1
+    if not hasattr(op, "p"):
+        with pytest.raises(AttributeError):
+            op.p = 4
+
+
+def test_setting_absent_from_the_component_of_a_dual_is_rejected():
+    with pytest.raises(AttributeError):
+        fuzzy_ops.OrMax().eps = 0.1           # AndMin has no eps
+
+
+@pytest.mark.parametrize("cls, name", [(fuzzy_ops.AggregMin, "bottom_k"), (fuzzy_ops.AggregMax, "top_k")])
+def test_k_of_min_and_max_takes_effect_when_assigned(cls, name):
+    # The value was copied into a second attribute at construction, so assigning it
+    # afterwards changed nothing.
+    xs = torch.tensor([0.1, 0.2, 0.3, 0.9])
+    op = cls()
+    setattr(op, name, 3)
+    assert op(xs).item() == pytest.approx(cls(3)(xs).item())
+    with pytest.raises(ValueError, match="at least 1"):
+        cls(0)
+
+
+def test_guard_evaluation_leaves_the_operators_unchanged():
+    from sltn import Interpretation, Signature, Type
+    sig = Signature("g")
+    sig.sort("S")
+    sig.variable("x", "S")
+    sig.predicate("A", ["S"])
+    sig.predicate("B", ["S"])
+    interp = Interpretation(sig)
+    interp["S"] = Type("S", shape=(1,))
+    interp["x"] = torch.rand(4, 1)
+    interp["A"] = lambda v: v
+    interp["B"] = lambda v: 1 - v
+    interp("forall x | ((A(x) -> B(x)) or not A(x)): B(x)")
+    assert interp.logic.Implies.stable and interp.logic.Or.stable and interp.logic.And.stable

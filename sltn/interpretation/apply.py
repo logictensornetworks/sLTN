@@ -13,6 +13,7 @@ __all__ = [
 ]
 
 import copy
+from dataclasses import fields, is_dataclass
 from math import prod
 from typing import Any, Literal
 
@@ -34,17 +35,23 @@ def _exact(op: Any) -> Any:
 
     The copy has ``stable=False``, and so have the operators it is built
     from (the conjunction inside ``OrProbSum`` or ``ImpliesReichenbach``).
-    An operator with no ``stable`` setting is returned as it is.
+    An operator with no ``stable`` setting and no such component, or that is not
+    a declared operator (a user's own callable), is returned as it is.
     """
-    attrs = getattr(op, "__dict__", {})
-    inner = {k: v for k, v in attrs.items() if isinstance(v, ConnectiveOperator)}
-    if attrs.get("stable") is not True and not inner:
+    if not is_dataclass(op):
+        return op
+    changes = {}
+    for f in fields(op):
+        value = getattr(op, f.name)
+        if f.name == "stable" and value is True:
+            changes[f.name] = False
+        elif isinstance(value, ConnectiveOperator) and (exact := _exact(value)) is not value:
+            changes[f.name] = exact
+    if not changes:
         return op
     exact = copy.copy(op)
-    if attrs.get("stable") is True:
-        exact.stable = False
-    for k, v in inner.items():
-        setattr(exact, k, _exact(v))
+    for name, value in changes.items():
+        setattr(exact, name, value)
     return exact
 
 
