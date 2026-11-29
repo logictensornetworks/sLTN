@@ -7,7 +7,7 @@ import pytest
 import torch
 import torch.nn as nn
 from sltn import Signature, Interpretation, Type, Logic
-from sltn.tools.optim import kb_backward, kb_eval, kb_describe, CrispnessScheduler
+from sltn.tools.optim import kb_backward, kb_eval, kb_describe
 import sltn.interpretation.operators as fuzzy_ops
 
 
@@ -198,15 +198,6 @@ def test_kb_backward_invalid_aggregator_raises(single_pred_kb):
     pytest.importorskip("torchjd", reason="invalid string aggregator is validated only when torchjd is installed")
     with pytest.raises(ValueError, match="Unknown aggregator"):
         kb_backward(optimizer, interp, kb_dict, aggregator="not_an_aggregator")
-
-
-# ---------------------------------------------------------------------------
-# CrispnessScheduler (experimental, not yet implemented)
-# ---------------------------------------------------------------------------
-
-def test_crispness_scheduler_raises_not_implemented():
-    with pytest.raises(NotImplementedError):
-        CrispnessScheduler()
 
 
 @pytest.mark.parametrize("make_logic", [

@@ -414,10 +414,11 @@ class Signature:
     def alias(self, name: str) -> VariableSymbol | StructuralVariableSymbol | None:
         """Return the alias *name* (``t1``, ``x'``) of a declared variable, registering it if new.
 
-        Returns ``None`` if *name* is not an alias of a (structural) variable.
+        Returns ``None`` if *name* is not an alias of a (structural) variable. No symbol
+        of another kind can have such a name (see :meth:`_check_alias_names`).
         """
         base = _base_name_of(name)
-        if base == name or self._kind_of(name) not in (None, "variable", "structural variable"):
+        if base == name:
             return None
         if base in self._structural_variables:
             alias = StructuralVariableSymbol(name=name, dimension=self._structural_variables[base].dimension)

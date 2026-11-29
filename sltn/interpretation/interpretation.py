@@ -55,7 +55,7 @@ from sltn.interpretation.grounding import (
     _ground_structural_relation,
     _resolve_sort_type,
     _SymbolProxy,
-    _value_to_tensor,
+    _variable_denotation,
 )
 from sltn.interpretation.logic import Logic
 from sltn.parse.resolve import _unsorted_structural_variable_error
@@ -434,7 +434,7 @@ class Interpretation(torch.nn.Module):
                 return _apply_axis_renames(node.axis_annotations, self._constant_value(node.name))
             case FunctionApplication():
                 evaluated = [self._eval(arg, asgn) for arg in node.args]
-                fn = self._resolve(node.symbol, structural_axes_override=node.output_axes)
+                fn = self._symbol_proxy(node.symbol, node.output_axes)
                 return fn(*evaluated)
             case TermAxisSelect():
                 return self._eval(node.base_term, asgn).select(node.axis, node.index)
@@ -490,7 +490,7 @@ class Interpretation(torch.nn.Module):
         )
 
     def _eval_atomic(self, node: Any, asgn: Assignment) -> Tensor:
-        fn = self._resolve(node.symbol, structural_axes_override=node.structural_axes)
+        fn = self._symbol_proxy(node.symbol, node.structural_axes)
         evaluated = [self._eval(arg, asgn) for arg in node.args]
         return fn(*evaluated)
 
@@ -624,44 +624,21 @@ class Interpretation(torch.nn.Module):
             )
         return _ground_structural_relation(self.signature.structural_relations[name], val)
 
-    # Symbol resolution
-    def _resolve(self, sym: str | Symbol, structural_axes_override: list[str] | None = None) -> Any:
-        """Return the effective callable for a function or predicate symbol.
+    # Function and predicate groundings
+    def _symbol_proxy(self, sym: FunctionSymbol | PredicateSymbol, output_axes: list[str] | None) -> _SymbolProxy:
+        """The callable that applies the grounding of the function or predicate *sym* in one call.
 
-        Parameters
-        ----------
-        sym : str | Symbol
-            The symbol name or object.
-        structural_axes_override : list[str] | None
-            Explicit output structural-variable names for this call (e.g. from
-            ``AtomicFormula.structural_axes`` or ``FunctionApplication.output_axes``),
-            matching the symbol's declared ``output_dims`` one-for-one.
-            When ``None`` (for direct Python calls or manually constructed AST nodes),
-            defaults to the symbol's declared ``output_dims`` names.
+        *output_axes* name the ``output_dims`` of *sym* in this call (``f(x)[t1]``); a node
+        built by hand may leave them ``None``, and the names of the dimensions are used.
         """
-        name = sym.name if isinstance(sym, Symbol) else sym
-        override_val = self._get_grounding(name)
-
-        try:
-            sym_obj = self.signature.get(name)
-        except KeyError:
-            raise KeyError(
-                f"Symbol '{name}' not found in signature '{self.signature.name}'."
-            ) from None
-
-        if isinstance(sym_obj, (FunctionSymbol, PredicateSymbol)):
-            if override_val is None:
-                raise RuntimeError(
-                    f"Symbol '{name}' has no grounding in this Interpretation. "
-                    f"Use 'interp[{name}] = callable' to ground it."
-                )
-            return _SymbolProxy(sym_obj, override_val, self,
-                                structural_axes_override=structural_axes_override)
-
-        raise TypeError(
-            f"resolve() takes a function or predicate; '{name}' is a "
-            f"{type(sym_obj).__name__}. Use interp[name] for constants and variables."
-        )
+        grounding = self._get_grounding(sym.name)
+        if grounding is None:
+            kind = "Predicate" if isinstance(sym, PredicateSymbol) else "Function"
+            raise RuntimeError(
+                f"{kind} '{sym.name}' has no grounding in this Interpretation. "
+                f"Use 'interp[{sym.name!r}] = callable' to ground it."
+            )
+        return _SymbolProxy(sym, grounding, self, structural_axes_override=output_axes)
 
     def _constant_value(self, name: str) -> Tensor:
         """The denotation of the constant *name*."""
@@ -687,7 +664,7 @@ class Interpretation(torch.nn.Module):
                 f"Variable '{name}'{alias} has no grounding in this Interpretation. "
                 f"Use 'interp[{base!r}] = tensor' to ground it."
             )
-        return _value_to_tensor(val, name, self)
+        return _variable_denotation(val, name, self)
 
     # Binding management
     def with_updates(

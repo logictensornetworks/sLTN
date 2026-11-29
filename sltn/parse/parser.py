@@ -361,30 +361,3 @@ def parse_string(
     if isinstance(term, FormulaTerm):
         raise formula_not_term_error(source, term.formula, vocabulary.formulas)
     return term
-
-
-def _vocabulary(infix_preds: list[str] | None, infix_fns: list[str] | None) -> Vocabulary:
-    infix = {**dict.fromkeys(infix_preds or (), "pred"), **dict.fromkeys(infix_fns or (), "fn")}
-    return Vocabulary(infix, frozenset(infix_fns or ()), dict.fromkeys(infix_preds or (), "predicate"))
-
-
-def parse_formula_string(
-    formula_string: str,
-    infix_preds: list[str] | None = None,
-    infix_fns: list[str] | None = None,
-) -> Formula:
-    """Parse *formula_string* into an unresolved Formula AST.
-
-    Without a Signature, only the declared infix symbols are known; use
-    :meth:`Signature.parse` to also resolve names.
-    """
-    return parse_string(formula_string, _vocabulary(infix_preds, infix_fns), "formula")
-
-
-def parse_term_string(
-    term_string: str,
-    infix_fns: list[str] | None = None,
-    infix_preds: list[str] | None = None,
-) -> Term:
-    """Parse *term_string* into an unresolved Term AST."""
-    return parse_string(term_string, _vocabulary(infix_preds, infix_fns), "term")

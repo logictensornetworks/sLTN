@@ -13,7 +13,10 @@ import pytest
 from sltn import Signature
 from sltn.fol.formula import AtomicFormula, _CallFormula
 from sltn.fol.term import TermAxisSelect, FunctionApplication
-from sltn.parse.parser import parse_formula_string, parse_term_string
+from sltn.parse.parser import Vocabulary, parse_string
+
+# The raw parser, without a Signature, knowing only the infix predicate '=d'.
+RAW = Vocabulary({"=d": "pred"}, formulas={"=d": "predicate"})
 
 
 @pytest.fixture
@@ -97,22 +100,19 @@ def test_infix_pred_after_two_selects():
     assert isinstance(lhs.base_term, TermAxisSelect) and lhs.base_term.axis == "p"
 
 
-def test_parse_formula_string_low_level_repro():
+def test_raw_parser_low_level_repro():
     """Same case, exercised directly at the tokenizer/parser level (no Signature)."""
-    ast = parse_formula_string(
-        "digit(x1[p])[p=0] =d d0", infix_preds=["=d"], infix_fns=None
-    )
+    ast = parse_string("digit(x1[p])[p=0] =d d0", RAW, "formula")
     assert isinstance(ast, _CallFormula)   # unresolved: no Signature
     assert ast.symbol == "=d"
 
 
-def test_parse_term_string_tokenizes_infix_pred_for_accurate_errors():
-    """Even though a term can never *contain* a top-level infix predicate,
-    passing `infix_preds` to `parse_term_string` must still tokenize it as one
-    unit, so a fallback failure reports the operator itself rather than a
-    mis-split '=' token."""
+def test_raw_term_parser_tokenizes_infix_pred_for_accurate_errors():
+    """Even though a term can never *contain* a top-level infix predicate, the raw
+    parser in term mode must still tokenize it as one unit, so the error reports the
+    operator itself rather than a mis-split '=' token."""
     with pytest.raises(TypeError, match=r"is a formula, not a term: '=d' is a predicate"):
-        parse_term_string("digit(x1[p])[p=0] =d d0", infix_preds=["=d"])
+        parse_string("digit(x1[p])[p=0] =d d0", RAW, "term")
 
 
 def test_parse_surfaces_original_formula_error_not_confusing_term_error(sig):

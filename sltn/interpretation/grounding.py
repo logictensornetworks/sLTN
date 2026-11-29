@@ -74,7 +74,7 @@ def _resolve_sort_type(sort, interp) -> Type | None:
     return {"Bool": Bool, "Real": Real}.get(sort.name)
 
 
-def _value_to_tensor(val: torch.Tensor, name: str, interp: Interpretation) -> Tensor:
+def _variable_denotation(val: torch.Tensor, name: str, interp: Interpretation) -> Tensor:
     """The denotation of the variable or structural variable *name*, grounded with *val*."""
     sig = interp.signature
     sv_obj = sig.structural_variables.get(name)

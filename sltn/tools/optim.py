@@ -39,9 +39,6 @@ backpropagates the gradient.  Two modes are supported:
     ``"mean"``
         Simple mean of per-clause gradients.  Equivalent to optimising the
         average satisfaction loss.
-
-**Crispness scheduling:** :class:`CrispnessScheduler` is reserved for a future
-release; it is not implemented yet and currently raises ``NotImplementedError``.
 """
 from __future__ import annotations
 
@@ -335,18 +332,3 @@ def kb_backward(
         "weights":    weights,
         "aggregator": aggregator,
     }
-
-
-# Crispness scheduler (p-parameter for pMean aggregators)
-
-class CrispnessScheduler:
-    """Experimental, not yet implemented.
-
-    Reserved for a future utility that anneals the ``p`` parameter of
-    ``AggregPMean`` / ``AggregPMeanError`` toward crisper logic over the
-    course of training. Instantiating this class currently always raises
-    ``NotImplementedError``.
-    """
-
-    def __init__(self, *args, **kwargs):
-        raise NotImplementedError("CrispnessScheduler is not implemented yet")

@@ -606,9 +606,10 @@ def test_define_formula_body_quantifier_or_struct_symref_parses():
 
 def test_infix_predicate_parses_when_lhs_is_symref_with_axis_list():
     from sltn.fol.formula import _CallFormula
-    from sltn.parse.parser import parse_formula_string
+    from sltn.parse.parser import Vocabulary, parse_string
 
-    ast = parse_formula_string("X[s,d] =b Table[v,d]", infix_preds=["=b", "=f"], infix_fns=None)
+    raw = Vocabulary({"=b": "pred", "=f": "pred"}, formulas={"=b": "predicate", "=f": "predicate"})
+    ast = parse_string("X[s,d] =b Table[v,d]", raw, "formula")
     assert isinstance(ast, _CallFormula)   # unresolved: no Signature
     assert ast.symbol == "=b"
 
