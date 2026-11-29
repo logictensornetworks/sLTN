@@ -111,7 +111,7 @@ def test_parse_term_string_tokenizes_infix_pred_for_accurate_errors():
     passing `infix_preds` to `parse_term_string` must still tokenize it as one
     unit, so a fallback failure reports the operator itself rather than a
     mis-split '=' token."""
-    with pytest.raises(ValueError, match=r"'=d'"):
+    with pytest.raises(TypeError, match=r"is a formula, not a term: '=d' is a predicate"):
         parse_term_string("digit(x1[p])[p=0] =d d0", infix_preds=["=d"])
 
 

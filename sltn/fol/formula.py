@@ -22,21 +22,20 @@ __all__ = [
     "Forall",
     "Formula",
     "FormulaAxisSelect",
+    "FormulaTerm",
     "Implies",
     "Not",
     "Or",
     "StructuralRelation",
     "TermFormula",
+    "as_formula",
+    "as_term",
 ]
 
 from collections.abc import Sequence
 
 from sltn.fol.term import Term, _call_axis_dims
-from sltn.signature.symbols import (
-    FunctionSymbol,
-    PredicateSymbol,
-    StructuralRelationSymbol,
-)
+from sltn.signature.symbols import PredicateSymbol, StructuralRelationSymbol
 
 
 class Formula:
@@ -77,12 +76,15 @@ class Formula:
         return not self.free_variables and not self.free_structural_variables
 
 
-class TermFormula(Formula):
-    """A bool-valued term used in formula position.
+# Conversions between terms and formulas
+#
+# Formula strings never spell a conversion: the parser inserts one wherever the
+# position requires it. A term of sort Bool can stand as a formula (``b(x) & P(x)``),
+# and a formula can be the argument of a symbol that takes a Bool (``h(P(x))``).
+# The parse pipeline checks both sorts.
 
-    This is used during definition expansion when a derived predicate body is
-    provided as a term string.
-    """
+class TermFormula(Formula):
+    """A term of sort Bool in formula position: its value is a truth value."""
 
     def __init__(self, term: Term) -> None:
         self.term = term
@@ -98,6 +100,40 @@ class TermFormula(Formula):
 
     def __repr__(self) -> str:
         return str(self.term)
+
+
+class FormulaTerm(Term):
+    """A formula in term position, as the argument of a symbol that takes a Bool:
+    its truth values are passed to the symbol as data."""
+
+    def __init__(self, formula: Formula) -> None:
+        self.formula = formula
+
+    def _compute_free_variables(self) -> set[str]:
+        return self.formula.free_variables
+
+    def _compute_free_structural_variables(self) -> set[str]:
+        return self.formula.free_structural_variables
+
+    def _axis_dimensions(self) -> dict:
+        return self.formula._axis_dimensions()
+
+    def __repr__(self) -> str:
+        return str(self.formula)
+
+
+def as_formula(node: Formula | Term) -> Formula:
+    """*node* in formula position: a term is converted, a converted formula unwrapped."""
+    if isinstance(node, FormulaTerm):
+        return node.formula
+    return TermFormula(node) if isinstance(node, Term) else node
+
+
+def as_term(node: Formula | Term) -> Term:
+    """*node* in term position: a formula is converted, a converted term unwrapped."""
+    if isinstance(node, TermFormula):
+        return node.term
+    return FormulaTerm(node) if isinstance(node, Formula) else node
 
 
 class FormulaAxisSelect(Formula):
@@ -154,7 +190,7 @@ class AtomicFormula(Formula):
         return set(self._axis_dimensions())
 
     def _axis_dimensions(self) -> dict:
-        if isinstance(self.symbol, (PredicateSymbol, FunctionSymbol)):
+        if isinstance(self.symbol, PredicateSymbol):
             return _call_axis_dims(self.symbol, self.args, self.structural_axes)
         axes: dict = {}
         for arg in self.args:

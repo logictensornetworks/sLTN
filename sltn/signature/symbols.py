@@ -77,6 +77,13 @@ class Definition:
     input_dims: list[Dimension] = field(default_factory=list)
     output_dims: list[Dimension] = field(default_factory=list)
 
+    @property
+    def kind(self) -> str | None:
+        """``"term"`` if the output sort is not Bool, ``"formula"`` if it is Bool, ``None`` if undeclared."""
+        if self.output_sort is None:
+            return None
+        return "formula" if self.output_sort.name == "Bool" else "term"
+
     def sig_line(self) -> str:
         if self.infix and len(self.params) == 2:
             head = f"{self.params[0]} {self.name} {self.params[1]}"

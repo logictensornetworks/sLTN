@@ -870,6 +870,30 @@ def cache_interp():
     return sig, interp
 
 
+def test_cache_separates_formula_arguments_in_guard_and_body():
+    # A guard is evaluated with the exact connectives, so 'Pb(A(x) & B(x))' differs in
+    # the guard and in the body. The cache shared the atom between them, because only
+    # connective nodes were keyed on the guard mode, not the atoms containing them.
+    sig = Signature("guard_cache")
+    sig.sort("S")
+    sig.variable("x", "S")
+    for name in ("A", "B"):
+        sig.predicate(name, ["S"])
+    sig.predicate("Pb", ["Bool"])
+    interp = Interpretation(sig)
+    interp["S"] = Type("S", shape=(1,))
+    interp["x"] = torch.tensor([[0.0], [1.0], [0.0]])
+    interp["A"] = lambda v: v
+    interp["B"] = lambda v: 1 - v
+    interp["Pb"] = lambda b: (b > 1e-7).float()   # 1 unless the conjunction is exactly 0
+    phi = sig.parse("forall x | Pb(A(x) & B(x)): Pb(A(x) & B(x))")
+    interp.use_cache = False
+    expected = interp(phi).value
+    interp.use_cache = True
+    assert torch.equal(interp(phi).value, expected)
+    assert expected.item() == 1.0       # the guard is empty
+
+
 @pytest.mark.filterwarnings("ignore:.*occur both quantified and free")  # P(x) bound and free on purpose
 @pytest.mark.parametrize("logic", [None, Logic.classical()], ids=["default", "classical"])
 def test_cache_does_not_change_denotations(cache_interp, logic):

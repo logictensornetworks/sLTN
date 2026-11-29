@@ -22,16 +22,18 @@ from sltn.fol.formula import (
     Forall,
     Formula,
     FormulaAxisSelect,
+    FormulaTerm,
     Implies,
     Not,
     Or,
     TermFormula,
+    as_formula,
+    as_term,
 )
 from sltn.fol.term import (
     Constant,
     FunctionApplication,
     StructuralVariable,
-    Term,
     TermAxisSelect,
     Variable,
     _CallTerm,
@@ -61,6 +63,8 @@ def _child_nodes(n: Any) -> list[Any]:
             return children
         case TermFormula():
             return [n.term]
+        case FormulaTerm():
+            return [n.formula]
         case FormulaAxisSelect():
             return [n.base_formula]
         case KB():
@@ -251,6 +255,9 @@ def _substitute(
         case TermFormula():
             return TermFormula(sub(node.term))
 
+        case FormulaTerm():
+            return FormulaTerm(sub(node.formula))
+
         case FormulaAxisSelect():
             return FormulaAxisSelect(sub(node.base_formula),
                                      axis=_substitute_axis_name(node.axis, subst), index=node.index)
@@ -324,13 +331,12 @@ def _sort_name(term: Any, sig: Any) -> str | None:
     match term:
         case TermFormula():
             return _sort_name(term.term, sig)
+        case FormulaTerm() | Formula():
+            return "Bool"
         case TermAxisSelect():
             return _sort_name(term.base_term, sig)
-        case AtomicFormula() | _CallTerm():
-            name = term.pred_name if isinstance(term, AtomicFormula) else term.symbol
-            if name in sig.predicates:
-                return "Bool"
-            target = _call_target(name, sig)
+        case _CallTerm():
+            target = _call_target(term.symbol, sig)
             out = target.output_sort if target is not None else None
             return out.name if out is not None else None
         case Constant() | Variable():
@@ -414,8 +420,7 @@ def _validate_definition_call(sym_name: str, defn: Any, args: list[Any], sig: An
 def _validate_definition_output(sym_name: str, defn: Any, expanded: Any, sig: Any) -> None:
     if defn.output_sort is None:
         return
-    is_formula = isinstance(expanded, Formula) and not isinstance(expanded, TermFormula)
-    actual_sort = "Bool" if is_formula else _sort_name(expanded, sig)
+    actual_sort = _sort_name(as_term(expanded), sig)
     if actual_sort is None:
         raise TypeError(
             f"Definition '{sym_name}': cannot infer output sort to validate expected "
@@ -481,16 +486,11 @@ def _parameter_subst(sym_name: str, defn: Any, args: list[Any], body_ast: Any, s
     return subst
 
 
-def _body_is_term(output_sort: Any) -> bool:
-    """Whether a definition with *output_sort* has a term body (a sort other than Bool)."""
-    return output_sort is not None and output_sort.name != "Bool"
-
-
 def _instantiate(sym_name: str, defn: Any, args: list[Any], axes: list[str] | None, sig: Any) -> Any:
     """The body of *defn* with *args* substituted for its parameters."""
     from sltn.parse.pipeline import parse_raw
     _validate_definition_call(sym_name, defn, args, sig)
-    body_ast = parse_raw(defn.body, sig, "term" if _body_is_term(defn.output_sort) else "any")
+    body_ast = parse_raw(defn.body, sig, "any")
     subst = _parameter_subst(sym_name, defn, args, body_ast, sig)
     avoid = frozenset(n for a in args for n in _names_in(a) if _is_individual(n, sig))
     expanded = _substitute(body_ast, subst, sig=sig, avoid=avoid)
@@ -537,7 +537,7 @@ def _expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> A
                 defn = definitions[sym_name]
                 expanded = expand_body(sym_name, _instantiate(sym_name, defn, node.args, node.output_axes, sig))
                 _validate_definition_output(sym_name, defn, expanded, sig)
-                return expanded
+                return as_term(expanded)
             return node
 
         case AtomicFormula():
@@ -545,9 +545,7 @@ def _expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> A
             sym_name = node.symbol if isinstance(node.symbol, str) else node.symbol.name
             if sym_name in definitions:
                 defn = definitions[sym_name]
-                expanded = _instantiate(sym_name, defn, new_args, node.structural_axes, sig)
-                if isinstance(expanded, Term):
-                    expanded = TermFormula(expanded)
+                expanded = as_formula(_instantiate(sym_name, defn, new_args, node.structural_axes, sig))
                 _validate_definition_output(sym_name, defn, expanded, sig)
                 return expand_body(sym_name, expanded)
             if new_args != list(node.args):
@@ -555,8 +553,10 @@ def _expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> A
             return node
 
         case TermFormula():
-            node.term = expand(node.term)
-            return node
+            return as_formula(expand(node.term))
+
+        case FormulaTerm():
+            return as_term(expand(node.formula))
 
         case FormulaAxisSelect():
             node.base_formula = expand(node.base_formula)

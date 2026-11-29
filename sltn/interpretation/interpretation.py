@@ -17,6 +17,7 @@ from typing import Any
 
 import torch
 
+from sltn.fol.definitions import _child_nodes
 from sltn.fol.formula import (
     KB,
     And,
@@ -24,6 +25,7 @@ from sltn.fol.formula import (
     Equivalent,
     Formula,
     FormulaAxisSelect,
+    FormulaTerm,
     Implies,
     Not,
     Or,
@@ -63,8 +65,21 @@ from sltn.signature import FunctionSymbol, PredicateSymbol, Signature, Symbol
 # x and y share the axis '(x,y)'. A variable that is not in the assignment keeps its own axis.
 Assignment = dict[str, str]
 
-# Formula nodes whose value can contain connectives, so it differs inside a guard.
-_GUARD_DEPENDENT = (Not, And, Or, Implies, Equivalent, _BoundFormula, FormulaAxisSelect, KB)
+# Nodes that apply connectives: a guard evaluates them with the exact operators.
+_CONNECTIVE_NODES = (Not, And, Or, Implies, Equivalent, _BoundFormula, KB)
+
+
+def _depends_on_guard(node: Any) -> bool:
+    """Whether *node* contains a connective, so its value differs inside a guard.
+
+    Atoms and terms without one, such as the networks, have the same value in a
+    guard and in a body, and are evaluated once for both. Remembered on the node.
+    """
+    known = node.__dict__.get("_depends_on_guard")
+    if known is None:
+        known = isinstance(node, _CONNECTIVE_NODES) or any(map(_depends_on_guard, _child_nodes(node)))
+        node.__dict__["_depends_on_guard"] = known
+    return known
 
 
 _REG_PREFIX = "g_"
@@ -377,9 +392,7 @@ class Interpretation(torch.nn.Module):
             node_repr = node.__dict__.get('_cache_repr')
             if node_repr is None:
                 node_repr = node.__dict__['_cache_repr'] = repr(node)
-            # Nodes that contain connectives have a different value inside a guard;
-            # atoms and terms don't, so a network used in a guard and a body runs once.
-            in_guard = self._in_guard and isinstance(node, _GUARD_DEPENDENT)
+            in_guard = self._in_guard and _depends_on_guard(node)
             # Nodes of the same type with equal reprs share one result, so a node's repr
             # must show everything that affects its denotation (annotations, selections,
             # output axes). The type separates e.g. g(x) as a formula from g(x) as a term.
@@ -432,6 +445,9 @@ class Interpretation(torch.nn.Module):
             # Classical mode: binarise truth values where they enter the logic.
             case TermFormula():
                 return self._apply_threshold(self._eval(node.term, asgn))
+            # Truth values passed to a symbol as data.
+            case FormulaTerm():
+                return self._eval(node.formula, asgn)
             case FormulaAxisSelect():
                 return self._eval(node.base_formula, asgn).select(node.axis, node.index)
             case StructuralRelation():

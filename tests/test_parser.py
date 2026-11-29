@@ -41,9 +41,29 @@ def test_unicode_aliases(sig):
         sig.parse("A(x) -> \u22a4")
 
 
-def test_nullary_predicate_without_parentheses(sig):
-    phi = sig.parse("Rain -> Rain()")
+def test_nullary_predicate_needs_parentheses(sig):
+    phi = sig.parse("Rain() -> Rain()")
     assert isinstance(phi.left, AtomicFormula) and isinstance(phi.right, AtomicFormula)
+    # The bare form was accepted as a formula; a bare name is now always a term.
+    for bad in ("Rain -> Rain()", "Rain", "not Rain", "A(x) & Rain"):
+        with pytest.raises(TypeError, match=r"'Rain' is a nullary predicate; write 'Rain\(\)'"):
+            sig.parse(bad)
+
+
+def test_nullary_predicate_with_output_axes_needs_parentheses():
+    # 'A[s]' read like an annotated variable but was parsed as 'A()[s]'.
+    s = Signature("n")
+    S = s.dimension("S")
+    s.structural_variable("s", S)
+    s.predicate("A", [], output_dims=[S])
+    assert isinstance(s.parse("forall s: A()[s]").formula, AtomicFormula)
+    with pytest.raises(TypeError, match=r"'A' is a nullary predicate; write 'A\(\)\[s\]'"):
+        s.parse("forall s: A[s]")
+
+
+def test_bare_predicate_with_arguments_gets_apply_hint(sig):
+    with pytest.raises(TypeError, match=r"'A' is a predicate; apply it to its arguments"):
+        sig.parse("A & B(x)")
 
 
 def test_infix_function_is_left_associative(sig):
@@ -65,7 +85,7 @@ def test_infix_predicates_cannot_chain(sig):
 
 def test_bare_term_parses_as_term(sig):
     assert isinstance(sig.parse("x + x"), FunctionApplication)
-    with pytest.raises(ValueError, match="builds a formula"):
+    with pytest.raises(TypeError, match=r"'A\(x\) & B\(x\)' is a formula, not a term\."):
         sig.parse_term("A(x) & B(x)")
 
 

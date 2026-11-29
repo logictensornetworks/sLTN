@@ -27,10 +27,9 @@ Quantifiers bind only their immediate subformula: ``forall x: A(x) -> B(x)`` is
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from sltn.fol.definitions import _body_is_term
 from sltn.fol.formula import (
     KB,
     And,
@@ -40,10 +39,13 @@ from sltn.fol.formula import (
     Forall,
     Formula,
     FormulaAxisSelect,
+    FormulaTerm,
     Implies,
     Not,
     Or,
     TermFormula,
+    as_formula,
+    as_term,
 )
 from sltn.fol.term import Term, TermAxisSelect, _CallTerm, _NameTerm
 from sltn.parse.tokenizer import Token, tokenize
@@ -244,99 +246,126 @@ _CONNECTIVES = {"and": And, "or": Or, "implies": Implies, "iff": Equivalent}
 
 
 class _Classifier:
-    """*functions* are the names whose application is a term (declared functions
-    and term-valued definitions); every other application is an atomic formula."""
+    """Builds each node in the position it sits in, and converts it where its kind differs.
 
-    def __init__(self, infix: InfixTable, functions: set[str]) -> None:
+    *terms* are the names whose application is a term (functions, term-valued
+    definitions); *formulas* map the names whose application is a formula to their
+    kind (``"predicate"``, ...). An application of any other name takes the kind of
+    its position. A bare name is always a term.
+    """
+
+    def __init__(self, infix: InfixTable, terms: set[str], formulas: dict[str, str]) -> None:
         self._infix = infix
-        self._functions = functions
+        self._terms = terms
+        self._formulas = formulas
 
     def formula(self, n: Any) -> Formula:
         match n:
-            case _Name():
-                return TermFormula(_NameTerm(n.name, n.axes))
-            case _Call() if n.name in self._functions:
-                return TermFormula(self.term(n))
-            case _Call():
+            case _Call() if n.name not in self._terms:
                 return AtomicFormula(n.name, *map(self.term, n.args), structural_axes=n.axes)
-            case _Select():
-                base = self.formula(n.base)
-                if isinstance(base, TermFormula):
-                    return TermFormula(TermAxisSelect(base.term, axis=n.axis, index=n.index))
-                return FormulaAxisSelect(base, axis=n.axis, index=n.index)
+            case _Op() if self._infix.get(n.op) == "pred":
+                return AtomicFormula(n.op, *map(self.term, n.args))
             case _Op(op="not"):
                 return Not(self.formula(n.args[0]))
             case _Op() if n.op in _CONNECTIVES:
                 return _CONNECTIVES[n.op](self.formula(n.args[0]), self.formula(n.args[1]))
-            case _Op() if self._infix[n.op] == "pred":
-                return AtomicFormula(n.op, *map(self.term, n.args))
-            case _Op():
-                return TermFormula(self.term(n))
             case _Quant():
                 cls = Forall if n.kind == "forall" else Exists
                 guard = self.formula(n.guard) if n.guard is not None else None
                 return cls(n.groups, self.formula(n.body), guard=guard)
             case _KB():
                 return KB([self.formula(i) for i in n.items], validate=False)
-        raise TypeError(f"Unexpected parse node {n!r}")
+            case _Select():
+                return _select(self.formula(n.base), n.axis, n.index)
+        return as_formula(self.term(n))
 
-    def term(self, n: Any) -> Term | Formula:
-        """A formula in term position is kept as a Bool-valued argument (``TermFormula``)."""
+    def term(self, n: Any) -> Term:
         match n:
             case _Name():
                 return _NameTerm(n.name, n.axes)
-            case _Call():
+            case _Call() if n.name not in self._formulas:
                 return _CallTerm(n.name, [self.term(a) for a in n.args], output_axes=n.axes)
-            case _Select():
-                return TermAxisSelect(self.term(n.base), axis=n.axis, index=n.index)
-            case _Op() if n.op in self._infix and self._infix[n.op] == "fn":
+            case _Op() if self._infix.get(n.op) == "fn":
                 return _CallTerm(n.op, [self.term(a) for a in n.args])
-        return TermFormula(self.formula(n))
+            case _Select():
+                return _select(self.term(n.base), n.axis, n.index)
+        return as_term(self.formula(n))
+
+
+def _select(base: Formula | Term, axis: str, index: int) -> Formula | Term:
+    """``base[axis=index]``, of the same kind as *base*; a converted node is selected inside."""
+    match base:
+        case TermFormula():
+            return TermFormula(_select(base.term, axis, index))
+        case FormulaTerm():
+            return FormulaTerm(_select(base.formula, axis, index))
+        case Term():
+            return TermAxisSelect(base, axis=axis, index=index)
+    return FormulaAxisSelect(base, axis=axis, index=index)
+
+
+def formula_not_term_error(source: str, formula: Formula, formulas: dict[str, str]) -> TypeError:
+    """The error for a formula where a term is expected."""
+    name = formula.pred_name if isinstance(formula, AtomicFormula) else None
+    why = f": '{name}' is a {formulas[name]}" if name in formulas else ""
+    return TypeError(f"'{source.strip()}' is a formula, not a term{why}. Parse it with sig.parse.")
 
 
 # Public API
 
-def signature_tables(sig: Any) -> tuple[InfixTable, set[str]]:
-    """Return the infix table and the term-valued names of *sig*.
+@dataclass(frozen=True)
+class Vocabulary:
+    """What the parser knows of the names: the infix symbols, the names whose
+    application is a term, and the kind of the names whose application is a formula."""
+    infix: InfixTable
+    terms: frozenset[str] = frozenset()
+    formulas: dict[str, str] = field(default_factory=dict)
 
-    A definition is term-valued when its ``output_sort`` is set and is not Bool.
-    """
-    infix: InfixTable = {n: "pred" for n, s in sig.predicates.items() if s.infix}
-    infix |= {n: "fn" for n, s in sig.functions.items() if s.infix}
-    functions = set(sig.functions)
-    for name, d in sig.definitions.items():
-        is_fn = _body_is_term(d.output_sort)
-        if is_fn:
-            functions.add(name)
-        if d.infix:
-            infix[name] = "fn" if is_fn else "pred"
-    return infix, functions
+    @classmethod
+    def of(cls, sig: Any) -> Vocabulary:
+        """The vocabulary of *sig*. An application of a definition without an output
+        sort takes the kind of its position (see :attr:`Definition.kind`)."""
+        infix: InfixTable = {n: "pred" for n, s in sig.predicates.items() if s.infix}
+        infix |= {n: "fn" for n, s in sig.functions.items() if s.infix}
+        terms = set(sig.functions)
+        formulas = dict.fromkeys(sig.predicates, "predicate")
+        formulas |= dict.fromkeys(sig.structural_relations, "structural relation")
+        for name, d in sig.definitions.items():
+            if d.kind == "term":
+                terms.add(name)
+            elif d.kind == "formula":
+                formulas[name] = "definition"
+            if d.infix:
+                infix[name] = "fn" if name in terms else "pred"
+        return cls(infix, frozenset(terms), formulas)
 
 
 def parse_string(
     source: str,
-    infix: InfixTable | None = None,
-    functions: set[str] | None = None,
+    vocabulary: Vocabulary | None = None,
     expect: Literal["formula", "term"] = "formula",
 ) -> Formula | Term:
-    """Parse *source* as a formula or a term (names are left unresolved)."""
-    infix = infix or {}
+    """Parse *source* as a formula or a term (names are left unresolved).
+
+    A formula where a term is expected raises ``TypeError``.
+    """
+    vocabulary = vocabulary or Vocabulary({})
     try:
-        tree = _Parser(source, infix).parse_all()
-        classifier = _Classifier(infix, functions or set())
-        if expect == "formula":
-            return classifier.formula(tree)
-        result = classifier.term(tree)
-        if isinstance(result, Formula):
-            what = f"'{tree.op}'" if isinstance(tree, _Op) else "this expression"
-            raise ValueError(f"Expected a term, but {what} builds a formula")
-        return result
+        tree = _Parser(source, vocabulary.infix).parse_all()
     except ValueError as exc:
         raise ValueError(f"Failed to parse {expect}: {source!r}.\n{exc}") from exc
+    classifier = _Classifier(vocabulary.infix, vocabulary.terms, vocabulary.formulas)
+    if expect == "formula":
+        return classifier.formula(tree)
+    term = classifier.term(tree)
+    if isinstance(term, FormulaTerm):
+        raise formula_not_term_error(source, term.formula, vocabulary.formulas)
+    return term
 
 
-def _infix_table(infix_preds: list[str] | None, infix_fns: list[str] | None) -> InfixTable:
-    return {**dict.fromkeys(infix_preds or (), "pred"), **dict.fromkeys(infix_fns or (), "fn")}
+def _vocabulary(infix_preds: list[str] | None, infix_fns: list[str] | None) -> Vocabulary:
+    infix = {**dict.fromkeys(infix_preds or (), "pred"), **dict.fromkeys(infix_fns or (), "fn")}
+    return Vocabulary(infix, frozenset(infix_fns or ()), dict.fromkeys(infix_preds or (), "predicate"))
 
 
 def parse_formula_string(
@@ -349,8 +378,7 @@ def parse_formula_string(
     Without a Signature, only the declared infix symbols are known; use
     :meth:`Signature.parse` to also resolve names.
     """
-    return parse_string(formula_string, _infix_table(infix_preds, infix_fns),
-                        set(infix_fns or ()), "formula")
+    return parse_string(formula_string, _vocabulary(infix_preds, infix_fns), "formula")
 
 
 def parse_term_string(
@@ -359,5 +387,4 @@ def parse_term_string(
     infix_preds: list[str] | None = None,
 ) -> Term:
     """Parse *term_string* into an unresolved Term AST."""
-    return parse_string(term_string, _infix_table(infix_preds, infix_fns),
-                        set(infix_fns or ()), "term")
+    return parse_string(term_string, _vocabulary(infix_preds, infix_fns), "term")

@@ -1,4 +1,6 @@
 """Tests for Signature: declaration, parsing, symbol resolution, aliases, define."""
+import re
+
 import pytest
 import torch
 from sltn import Signature, Interpretation, Real
@@ -363,7 +365,7 @@ def test_define_body_annotation_names_the_output_axes():
     vdim = sig.dimension("V")
     sig.structural_variable("s", sdim)
     sig.structural_variable("v", vdim)
-    sig.function("G", [Tok], "Tok", input_dims=[sdim], output_dims=[sdim, vdim])
+    sig.function("G", [Tok], "Bool", input_dims=[sdim], output_dims=[sdim, vdim])
     sig.variable("x", Tok, dims=["S"])
     sig.define("F", ["X"], "G(X[s])[s,v]")
     term = sig.parse("F(x[s1])")
@@ -377,7 +379,7 @@ def test_define_distinct_param_axis_indices_duplicate_subtree():
     """When a body uses ``X[s, …]`` and ``X[s1, …]``, each occurrence receives
     an independent AST copy with its own axis annotations.
     """
-    from sltn.fol.formula import AtomicFormula, Forall, Or
+    from sltn.fol.formula import AtomicFormula, Forall, FormulaTerm, Or
     from sltn.fol.term import FunctionApplication
 
     sig = Signature("t")
@@ -409,8 +411,10 @@ def test_define_distinct_param_axis_indices_duplicate_subtree():
     assert isinstance(forall, Forall)
     guard = forall.guard
     assert isinstance(guard, AtomicFormula)
-    fn0 = guard.args[0].args[0]
-    fn1 = guard.args[1].args[0]
+    # Each argument of Head is the formula Embed expands to, passed as a Bool.
+    assert all(isinstance(a, FormulaTerm) for a in guard.args)
+    fn0 = guard.args[0].formula.args[0]
+    fn1 = guard.args[1].formula.args[0]
     assert isinstance(fn0, FunctionApplication) and isinstance(fn1, FunctionApplication)
     assert fn0.args[0].axis_annotations == ["s"]
     assert fn1.args[0].axis_annotations == ["s1"]
@@ -530,13 +534,14 @@ def test_define_formula_expanded_in_nested_fnapp():
     inner = phi.term
     assert isinstance(inner, FunctionApplication)
     assert inner.name == "Wrap"
-    from sltn.fol.formula import Or
+    from sltn.fol.formula import FormulaTerm, Or
 
-    assert isinstance(inner.args[0], Or)
+    # The formula L0 expands to is passed to Wrap as a Bool argument.
+    assert isinstance(inner.args[0], FormulaTerm) and isinstance(inner.args[0].formula, Or)
 
 
 def test_define_formula_body_quantifier_or_struct_symref_parses():
-    """Bodies like ``(... forall ...) ∨ X[s,d]`` need ``X[s,d]`` as a formula primary."""
+    """Bodies like ``(... forall ...) ∨ M[s,d]`` need ``M[s,d]`` as a formula primary."""
     sig = Signature("s")
     Tok = sig.sort("Tok")
     s = sig.dimension("S")
@@ -546,7 +551,8 @@ def test_define_formula_body_quantifier_or_struct_symref_parses():
     sig.predicate("Head_L2", [Tok, Tok], output_dims=[s, s])
     sig.predicate("Value_L2", [Tok])
     sig.variable("X", Tok, dims=[s, d])
-    body = "(forall s1 | Head_L2(X[s,d], X[s1,d])[s,s1] : Value_L2(X[s,d])) ∨ X[s,d]"
+    sig.variable("M", "Bool", dims=[s, d])
+    body = "(forall s1 | Head_L2(X[s,d], X[s1,d])[s,s1] : Value_L2(X[s,d])) ∨ M[s,d]"
     sig.define("L2", ["X"], body)
     phi = sig.parse("L2(X)")
     assert isinstance(phi, Or)
@@ -563,6 +569,66 @@ def test_infix_predicate_parses_when_lhs_is_symref_with_axis_list():
     assert ast.pred_name == "=b"
 
 
+@pytest.fixture
+def kinds_sig():
+    sig = Signature("kinds")
+    sig.sort("S")
+    T = sig.dimension("T")
+    sig.structural_variable("t", T)
+    sig.variable("x", "S")
+    sig.predicate("P", ["S"])
+    sig.predicate("Rain", [])
+    sig.function("f", ["S"], "S")
+    sig.function("g", ["S"], "Bool")
+    sig.function("h", ["Bool"], "S")
+    sig.structural_relation("next", [T, T])
+    sig.define("D", ["a"], "P(a)")
+    return sig
+
+
+@pytest.mark.parametrize("src, what", [
+    ("P(x)", "'P' is a predicate"),
+    ("Rain()", "'Rain' is a predicate"),
+    ("next(t, t1)", "'next' is a structural relation"),
+])
+def test_parse_term_rejects_formulas(kinds_sig, src, what):
+    # parse_term returned an AtomicFormula for 'P(x)'.
+    with pytest.raises(TypeError, match=rf"'{re.escape(src)}' is a formula, not a term: {what}"):
+        kinds_sig.parse_term(src)
+
+
+def test_parse_term_rejects_bare_nullary_predicate(kinds_sig):
+    # A bare 'Rain' was reported as an undeclared symbol.
+    with pytest.raises(TypeError, match=r"'Rain' is a nullary predicate; write 'Rain\(\)'"):
+        kinds_sig.parse_term("Rain")
+
+
+def test_parse_term_keeps_terms_and_formula_arguments(kinds_sig):
+    assert isinstance(kinds_sig.parse_term("g(x)"), FunctionApplication)
+    term = kinds_sig.parse_term("h(P(x))")       # a formula as a Bool argument
+    assert isinstance(term, FunctionApplication)
+    assert isinstance(kinds_sig.parse("Rain()"), AtomicFormula)
+
+
+@pytest.mark.parametrize("src, msg", [
+    ("forall x: P(h(Rain))", "'Rain' is a nullary predicate; write 'Rain()'"),
+    ("forall x: h(P)", "'P' is a predicate; apply it to its arguments"),
+    ("forall x: P(f)", "'f' is a function; apply it to its arguments"),
+    ("forall x: P(D)", "'D' is a definition; apply it to its arguments"),
+    ("forall x: P(S)", "'S' is a sort, not a term"),
+    ("forall t: P(h(next(t, t1)))", "'next' is a structural relation; it can be used only as a formula"),
+])
+def test_bare_names_of_declared_symbols_get_accurate_errors(kinds_sig, src, msg):
+    # These names are declared; the error used to say they were not.
+    with pytest.raises(TypeError, match=re.escape(msg)):
+        kinds_sig.parse(src)
+
+
+def test_undeclared_name_still_reports_undeclared(kinds_sig):
+    with pytest.raises(NameError, match="not declared"):
+        kinds_sig.parse("forall x: P(zzz)")
+
+
 def test_parse_term_with_sig_expands_sig_define():
     """``parse_term_with_sig`` must run definition expansion (same as the formula ``parse`` path)."""
     from sltn.fol.term import FunctionApplication
@@ -577,22 +643,22 @@ def test_parse_term_with_sig_expands_sig_define():
     sig.constant("Table", "Bool", dims=["V", "D"])
     sig.function("OneHotEncoding", ["Tok"], "Bool", output_dims=["V"])
     sig.predicate("=f", ["Bool", "Bool"], input_dims=["V", "V"], infix=True)
+    sig.define("Encode", ["X"], "OneHotEncoding(X[s])[v]")
     sig.define("Embed", ["X"], "OneHotEncoding(X[s])[v] =f Table[v,d]", input_dims=[], output_dims=["D"])
 
-    ast = parse_term("Embed(x[s])", sig)
-    assert not (
-        isinstance(ast, FunctionApplication)
-        and (ast.symbol if isinstance(ast.symbol, str) else ast.symbol.name) == "Embed"
-    )
+    ast = parse_term("Encode(x[s])", sig)
+    assert isinstance(ast, FunctionApplication) and ast.symbol.name == "OneHotEncoding"
+    # A definition whose body is a formula expands to a formula, not a term.
+    with pytest.raises(TypeError, match="is a formula, not a term"):
+        parse_term("Embed(x[s])", sig)
 
 
 def test_define_term_body_in_formula_position_parses():
     sig = Signature("s")
     S = sig.sort("Image")
-    L = sig.sort("Logit")
     D = sig.dimension("Digit")
     sig.structural_variable("d", D)
-    sig.function("mnist", ["Image"], "Logit", output_dims=[D])
+    sig.function("mnist", ["Image"], "Bool", output_dims=[D])
     sig.variable("x", S)
 
     # A derived predicate body may be provided as a bool-valued term.
@@ -742,6 +808,84 @@ def test_quantifier_rejects_duplicate_and_unused_variables():
                "forall x: forall t, t1: (C(x[t]) & C(x[t1]))",
                "{ forall y: C(y), forall z: C(z) }"):
         sig.parse(ok)
+
+
+@pytest.mark.parametrize("bad", [
+    "forall x: forall (t, t1): (C(x[t]) -> C(x[t1]))",
+    "forall x: exists (t, t1): (C(x[t]) & C(x[t1]))",
+    "forall x: forall (t, t1), t2: (C(x[t]) & C(x[t1]) & C(x[t2]))",
+    "forall (s, s1): Late(s, s1)",
+])
+def test_diagonal_structural_quantifier_is_rejected(bad):
+    # A diagonal group pairs individuals by position; for structural variables it was
+    # silently evaluated as the Cartesian 'forall t, t1'.
+    sig = Signature("diag_struct")
+    I = sig.sort("Img")
+    sig.sort("Stamp")
+    T = sig.dimension("T")
+    sig.dimension("S", sort="Stamp")
+    sig.variable("x", I, dims=[T])
+    sig.structural_variable("t", T)
+    sig.structural_variable("s", "S")
+    sig.predicate("C", ["Img"])
+    sig.predicate("Late", ["Stamp", "Stamp"])
+    with pytest.raises(ValueError, match="Diagonal quantification"):
+        sig.parse(bad)
+    # The Cartesian form and diagonal individual variables stay valid.
+    sig.parse("forall x: forall t, t1: (C(x[t]) -> C(x[t1]))")
+    sig.variable("y", I)
+    sig.parse("forall (y, y1): (C(y) -> C(y1))")
+
+
+@pytest.fixture
+def logit_sig():
+    sig = Signature("logit")
+    sig.sort("S")
+    sig.sort("Logit")
+    D = sig.dimension("Digit")
+    sig.structural_variable("d", D)
+    sig.variable("y", "S")
+    sig.variable("b", "Bool")
+    sig.predicate("P", ["S"])
+    sig.function("f", ["S"], "Logit")
+    sig.function("g", ["S"], "Bool")
+    sig.function("mnist", ["S"], "Logit", output_dims=[D])
+    sig.define("Big", ["a"], "f(a)")
+    return sig
+
+
+@pytest.mark.parametrize("bad, term, sort", [
+    ("forall y: f(y)", "f(y)", "Logit"),
+    ("forall y: not f(y)", "f(y)", "Logit"),
+    ("forall y: (P(y) & f(y))", "f(y)", "Logit"),
+    ("forall y: (f(y) & P(y))", "f(y)", "Logit"),
+    ("forall y | f(y): P(y)", "f(y)", "Logit"),
+    ("forall y: mnist(y)[d][d=0]", "mnist(y)[d][d=0]", "Logit"),
+    ("forall y: Big(y)", "f(y)", "Logit"),
+    ("forall y: (P(y) -> y)", "y", "S"),
+])
+def test_non_bool_term_in_formula_position_is_rejected(logit_sig, bad, term, sort):
+    # A term in formula position must be a truth value. Until 39e418b a Logit term
+    # was caught only if its values left [0, 1]; afterwards 'P(y) & f(y)' returned a
+    # negative truth value, and 'f(y) & P(y)' failed with an unrelated axis-name error.
+    with pytest.raises(TypeError, match=rf"'{re.escape(term)}' has sort '{sort}'"):
+        logit_sig.parse(bad)
+
+
+@pytest.mark.parametrize("ok", [
+    "forall y: g(y)",
+    "forall y: (P(y) & g(y))",
+    "forall b: (b -> b)",
+    "forall y | g(y): P(y)",
+])
+def test_bool_term_in_formula_position_is_accepted(logit_sig, ok):
+    logit_sig.parse(ok)
+
+
+def test_non_bool_terms_stay_valid_as_terms_and_arguments(logit_sig):
+    logit_sig.function("h", ["Logit"], "Bool")
+    logit_sig.parse("forall y: h(f(y))")
+    assert logit_sig.parse("f(y)").symbol.name == "f"   # a whole string that is a term
 
 
 def test_kb_built_in_python_is_validated():

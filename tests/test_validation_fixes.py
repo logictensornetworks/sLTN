@@ -310,7 +310,7 @@ def test_argument_of_wrong_sort_rejected(asig, formula, symbol, position, got, e
 
 @pytest.mark.parametrize("formula", [
     "Owns(p, x)", "Owns(Bob, Fido)", "forall x1: Near(x1)", "Pb(Near(x))", "Pb(forall x: Near(x))",
-    "Near(diff(x, Fido))", "x %% Fido", "Rain", "Rain()", "forall x: exists z: (x %% z)",
+    "Near(diff(x, Fido))", "x %% Fido", "Rain()", "forall x: exists z: (x %% z)",
 ])
 def test_arguments_of_the_right_sort_accepted(asig, formula):
     asig.parse(formula)
@@ -352,11 +352,9 @@ def test_definition_cannot_be_grounded(asig):
 
 def test_classical_threshold_binarises_bool_variables_and_constants():
     sig = Signature("b")
-    sig.sort("B")
-    sig.variable("v", "B")
-    sig.constant("c", "B")
+    sig.variable("v", "Bool")
+    sig.constant("c", "Bool")
     i = Interpretation(sig)
-    i["B"] = sltn.Bool
     i["v"] = torch.tensor([[0.7], [0.9]])
     i["c"] = torch.tensor([0.6])
     assert i("forall v: v").value.item() < 1.0
@@ -367,12 +365,10 @@ def test_classical_threshold_binarises_bool_variables_and_constants():
 
 def test_classical_threshold_leaves_function_arguments_unchanged():
     sig = Signature("b")
-    sig.sort("B")
-    sig.variable("v", "B")
-    sig.function("f", ["B"], "B")
+    sig.variable("v", "Bool")
+    sig.function("f", ["Bool"], "Bool")
     seen = []
     i = Interpretation(sig)
-    i["B"] = sltn.Bool
     i["v"] = torch.tensor([[0.7]])
     i["f"] = lambda z: (seen.append(z.clone()), z)[1]
     i.with_updates(logic=Logic.classical())("forall v: f(v)")

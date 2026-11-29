@@ -189,6 +189,20 @@ def test_define_rejects_a_recursive_definition():
         sig.define("Loop", ["a"], "Loop(a) & P(a)")
 
 
+@pytest.mark.parametrize("body, msg", [
+    ("Rain -> P(a)", r"'Rain' is a nullary predicate; write 'Rain\(\)'"),
+    ("P & P(a)", r"'P' is a predicate; apply it to its arguments"),
+])
+def test_define_rejects_bare_predicate_names(body, msg):
+    # The body was accepted and failed only where the definition was used.
+    sig = _body_check_sig()
+    sig.predicate("Rain", [])
+    with pytest.raises(TypeError, match=msg):
+        sig.define("Wet", ["a"], body)
+    assert "Wet" not in sig.definitions
+    sig.define("Wet", ["a"], "Rain() -> P(a)")
+
+
 def test_redeclared_definitions_forming_a_cycle_are_reported_when_parsed():
     sig = _body_check_sig()
     sig.define("A", ["a"], "P(a)")

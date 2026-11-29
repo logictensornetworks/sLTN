@@ -6,11 +6,10 @@ Evaluation is handled exclusively by :class:`~sltn.interpretation.Interpretation
 
 Terms are:
   - :class:`Variable`, :class:`Constant`, :class:`StructuralVariable` — resolved references
-  - :class:`_CallTerm`               — unresolved ``f(t₁,…,tₙ)`` produced by the parser; promoted to
-                                      :class:`FunctionApplication` or :class:`~sltn.fol.formula.AtomicFormula`
-                                      during symbol resolution.
-  - :class:`FunctionApplication` — a resolved function application (post-resolution only)
+  - :class:`_NameTerm`, :class:`_CallTerm` — an unresolved name or function call, as parsed
+  - :class:`FunctionApplication` — a resolved function application
   - :class:`TermAxisSelect` — a term projected onto a single structural index (``t[axis=k]``)
+  - :class:`~sltn.fol.formula.FormulaTerm` — a formula as a Bool argument (in :mod:`sltn.fol.formula`)
 
 String parsing for terms lives in :mod:`sltn.parse.parser`.
 """
@@ -126,8 +125,8 @@ class Term:
 class _NameTerm(Term):
     """Unresolved identifier from the grammar (``str`` only).
 
-    :meth:`~sltn.signature.Signature.parse` rewrites instances in-place into
-    :class:`Variable`, :class:`Constant`, or :class:`StructuralVariable`.
+    Name resolution replaces it with a :class:`Variable`, :class:`Constant` or
+    :class:`StructuralVariable`.
     """
 
     symbol: str
@@ -245,10 +244,8 @@ class _CallTerm(Term):
     """Unresolved call ``f(t₁, …, tₙ)[out_axes]`` — produced by the parser.
 
     ``symbol`` is always a plain string name.  The parse pipeline's
-    :func:`~sltn.parse.pipeline._resolve_symbols` step promotes every
-    ``_CallTerm`` to either a :class:`FunctionApplication` (when *symbol*
-    is a ``FunctionSymbol``) or an :class:`~sltn.fol.formula.AtomicFormula`
-    (when it names a ``PredicateSymbol``).
+    :func:`~sltn.parse.pipeline._resolve` step replaces it with a
+    :class:`FunctionApplication`.
 
     ``output_axes`` — optional list of explicit output structural axis names from
     the ``f(args)[t, s]`` annotation syntax.
@@ -293,7 +290,7 @@ class FunctionApplication(Term):
     """A resolved function application in term position: f(t₁, …, tₙ)[out_axes].
 
     ``symbol`` is always a :class:`~sltn.signature.symbols.FunctionSymbol` object (set
-    during symbol resolution — see :func:`~sltn.parse.pipeline._resolve_symbols`).
+    during symbol resolution — see :func:`~sltn.parse.pipeline._resolve`).
 
     ``output_axes`` — optional list of explicit output structural-variable names
     from the ``f(args)[t, s]`` annotation syntax, matching the symbol's declared
