@@ -17,7 +17,6 @@ from typing import Any
 
 import torch
 
-from sltn.fol.definitions import _child_nodes
 from sltn.fol.formula import (
     KB,
     And,
@@ -42,6 +41,7 @@ from sltn.fol.term import (
     Variable,
     _NameTerm,
 )
+from sltn.fol.walk import _child_nodes
 from sltn.interpretation.apply import (
     apply_connective,
     apply_quantifier,

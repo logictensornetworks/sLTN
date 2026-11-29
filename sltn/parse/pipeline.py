@@ -18,12 +18,7 @@ from __future__ import annotations
 import warnings
 from typing import TYPE_CHECKING, Any, Literal
 
-from sltn.fol.definitions import (
-    _child_nodes,
-    _expand_definitions,
-    _names_in,
-    _walk_ast,
-)
+from sltn.fol.definitions import _expand_definitions, _names_in
 from sltn.fol.formula import (
     KB,
     And,
@@ -51,6 +46,7 @@ from sltn.fol.term import (
     _CallTerm,
     _NameTerm,
 )
+from sltn.fol.walk import _child_nodes, _walk_ast
 from sltn.parse.parser import Vocabulary, formula_not_term_error, parse_string
 from sltn.parse.tokenizer import _base_name_of
 from sltn.signature.symbols import (

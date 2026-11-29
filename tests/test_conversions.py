@@ -8,7 +8,6 @@ import pytest
 import torch
 
 from sltn import Interpretation, Signature, Type
-from sltn.fol.definitions import _walk_ast
 from sltn.fol.formula import (
     And,
     AtomicFormula,
@@ -18,6 +17,7 @@ from sltn.fol.formula import (
     TermFormula,
 )
 from sltn.fol.term import FunctionApplication, TermAxisSelect
+from sltn.fol.walk import _walk_ast
 
 
 @pytest.fixture

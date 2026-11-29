@@ -10,7 +10,6 @@ would capture an individual variable of the arguments.
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
 from typing import Any
 
 from sltn.fol.formula import (
@@ -32,53 +31,16 @@ from sltn.fol.formula import (
 )
 from sltn.fol.term import (
     Constant,
-    FunctionApplication,
     StructuralVariable,
     TermAxisSelect,
     Variable,
     _CallTerm,
     _NameTerm,
 )
+from sltn.fol.walk import _child_nodes, _walk_ast
 from sltn.parse.tokenizer import _base_name_of
 
 # Definition expansion
-
-def _child_nodes(n: Any) -> list[Any]:
-    """Return the direct AST children of *n*, for generic recursive tree walks."""
-    match n:
-        case _CallTerm() | FunctionApplication():
-            return list(n.args)
-        case TermAxisSelect():
-            return [n.base_term]
-        case AtomicFormula():
-            return list(n.args)
-        case And() | Or() | Implies() | Equivalent():
-            return [n.left, n.right]
-        case Not():
-            return [n.operand]
-        case Forall() | Exists():
-            children = [n.formula]
-            if getattr(n, "guard", None) is not None:
-                children.append(n.guard)
-            return children
-        case TermFormula():
-            return [n.term]
-        case FormulaTerm():
-            return [n.formula]
-        case FormulaAxisSelect():
-            return [n.base_formula]
-        case KB():
-            return list(n.clauses)
-        case _:
-            return []
-
-
-def _walk_ast(node: Any, visit: Callable[[Any], None]) -> None:
-    """Recursively invoke *visit* on *node* and every descendant AST node."""
-    visit(node)
-    for child in _child_nodes(node):
-        _walk_ast(child, visit)
-
 
 def _collect_all_structural_axis_strings(node: Any) -> set[str]:
     """Collect every structural axis name string appearing in *node*."""

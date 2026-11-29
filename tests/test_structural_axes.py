@@ -139,7 +139,7 @@ def seq_sig():
 
 
 def test_uncached_fsv_is_alias_aware(seq_sig):
-    from sltn.fol.definitions import _child_nodes
+    from sltn.fol.walk import _child_nodes
     phi = seq_sig.parse("forall x: Seq(x[t1])")
     stack = [phi]
     while stack:

@@ -930,7 +930,7 @@ def test_kb_built_in_python_is_validated():
 def test_fsv_of_annotated_variables_and_constants_matches_evaluation(text, expected):
     # Free structural variables of annotated variables and constants match the evaluated tensor's structural axes.
     from sltn import Type
-    from sltn.fol.definitions import _child_nodes
+    from sltn.fol.walk import _child_nodes
     from sltn.interpretation.operators import AggregPMeanError
     sig = Signature("fsv_ann")
     I = sig.sort("Img")
