@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import torch
 
-from .base import AggregationOperator, operator
+from .base import AggregationOperator, fuzzy_operator
 from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0, safe_div
 
 
@@ -68,7 +68,7 @@ def _extremum(xs, dim, keepdim, mask, k: int, largest: bool):
     return result
 
 
-@operator
+@fuzzy_operator
 class AggregMin(AggregationOperator):
     """Min fuzzy aggregation: mean of the bottom-k values (default k=1 is true min).
 
@@ -87,7 +87,7 @@ class AggregMin(AggregationOperator):
         return _extremum(xs, dim, keepdim, mask, k, largest=False)
 
 
-@operator
+@fuzzy_operator
 class AggregMax(AggregationOperator):
     """Max fuzzy aggregation: mean of the top-k values (default k=1 is true max).
 
@@ -106,7 +106,7 @@ class AggregMax(AggregationOperator):
         return _extremum(xs, dim, keepdim, mask, k, largest=True)
 
 
-@operator
+@fuzzy_operator
 class AggregGeometricMean(AggregationOperator):
     """Geometric mean fuzzy aggregation operator.
 
@@ -148,7 +148,7 @@ class AggregGeometricMean(AggregationOperator):
         return torch.exp(mean_log)
 
 
-@operator
+@fuzzy_operator
 class AggregPMean(AggregationOperator):
     """pMean fuzzy aggregation operator, ``(mean(x_i ** p)) ** (1 / p)``.
 
@@ -193,7 +193,7 @@ class AggregPMean(AggregationOperator):
             return torch.pow(mean_val, 1 / p)
 
 
-@operator
+@fuzzy_operator
 class AggregDual(AggregationOperator):
     """The dual of an aggregator: ``1 - agg_op(1 - xs)``, as ∀ x φ = ¬∃ x ¬φ.
 

@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 
-def operator(cls: type) -> type:
+def fuzzy_operator(cls: type) -> type:
     """Declare *cls* a concrete operator: a dataclass whose fields are its settings.
 
     The fields are also its only attributes (slots), so assigning any other one, a

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import torch
 
-from .base import UnaryConnectiveOperator, operator
+from .base import UnaryConnectiveOperator, fuzzy_operator
 
 
-@operator
+@fuzzy_operator
 class NotStandard(UnaryConnectiveOperator):
     """Standard fuzzy negation: ¬A = 1 - A."""
 
@@ -13,7 +13,7 @@ class NotStandard(UnaryConnectiveOperator):
         return 1. - x
 
 
-@operator
+@fuzzy_operator
 class NotGodel(UnaryConnectiveOperator):
     """Gödel (crisp) negation: ¬A = 1 if A == 0 else 0."""
 

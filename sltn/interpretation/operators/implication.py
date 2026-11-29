@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import torch
 
-from .base import BinaryConnectiveOperator, UnaryConnectiveOperator, operator
+from .base import BinaryConnectiveOperator, UnaryConnectiveOperator, fuzzy_operator
 from .conjunction import AndLuk, AndMin, AndProd
 from .negation import NotStandard
 from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0
 
 
-@operator
+@fuzzy_operator
 class ImpliesDual(BinaryConnectiveOperator):
     """
     Given a conjunction and a negation, return the implication A -> B = not (A and not B)
@@ -80,7 +80,7 @@ class ImpliesLuk(ImpliesDual):
         return f"ImpliesLuk(stable={self.stable}, eps={self.eps})"
 
 
-@operator
+@fuzzy_operator
 class ImpliesGodel(BinaryConnectiveOperator):
     """
     Godel fuzzy implication operator: 1 if x <= y, else y.
@@ -90,7 +90,7 @@ class ImpliesGodel(BinaryConnectiveOperator):
         return torch.where(torch.le(x, y), torch.ones_like(x), y)
 
 
-@operator
+@fuzzy_operator
 class ImpliesGoguen(BinaryConnectiveOperator):
     """
     Goguen fuzzy implication operator: 1 if x <= y, else y / x.
@@ -108,7 +108,7 @@ class ImpliesGoguen(BinaryConnectiveOperator):
 
 
 # Equivalence operators
-@operator
+@fuzzy_operator
 class Equiv(BinaryConnectiveOperator):
     """
     Equivalence (<->) fuzzy operator.
@@ -122,7 +122,7 @@ class Equiv(BinaryConnectiveOperator):
         return self.and_op(op1, op2)
 
 
-@operator
+@fuzzy_operator
 class EquivSimilarity(BinaryConnectiveOperator):
     """
     Equivalence based on absolute difference: 1 - |x - y|.

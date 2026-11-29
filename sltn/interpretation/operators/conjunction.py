@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import torch
 
-from .base import BinaryConnectiveOperator, operator
+from .base import BinaryConnectiveOperator, fuzzy_operator
 from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0, pi_1
 
 
-@operator
+@fuzzy_operator
 class AndMin(BinaryConnectiveOperator):
     """Gödel fuzzy conjunction operator (minimum T-norm)."""
 
@@ -14,7 +14,7 @@ class AndMin(BinaryConnectiveOperator):
         return torch.minimum(x, y)
 
 
-@operator
+@fuzzy_operator
 class AndProd(BinaryConnectiveOperator):
     """
     Goguen fuzzy conjunction operator (product operator).
@@ -32,7 +32,7 @@ class AndProd(BinaryConnectiveOperator):
         return torch.mul(x, y)
 
 
-@operator
+@fuzzy_operator
 class AndPMean(BinaryConnectiveOperator):
     """
     Power mean fuzzy conjunction operator.
@@ -54,7 +54,7 @@ class AndPMean(BinaryConnectiveOperator):
         return torch.pow((x**p + y**p) / 2., 1./p)
 
 
-@operator
+@fuzzy_operator
 class AndCos(BinaryConnectiveOperator):
     """
     Tcos T-norm from B. Moser (https://doi.org/10.1016/j.fss.2006.01.007).
@@ -70,7 +70,7 @@ class AndCos(BinaryConnectiveOperator):
         return torch.clamp(torch.mul(x, y) - torch.sqrt(1-x**2) * torch.sqrt(1-y**2), min=0.)
 
 
-@operator
+@fuzzy_operator
 class AndLuk(BinaryConnectiveOperator):
     """
     Lukasiewicz fuzzy conjunction operator.

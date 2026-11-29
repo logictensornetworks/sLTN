@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import torch
 
-from .base import BinaryConnectiveOperator, UnaryConnectiveOperator, operator
+from .base import BinaryConnectiveOperator, UnaryConnectiveOperator, fuzzy_operator
 from .conjunction import AndLuk, AndMin, AndProd
 from .negation import NotStandard
 from .utils import DEFAULT_EPS, DEFAULT_STABLE
 
 
-@operator
+@fuzzy_operator
 class OrDual(BinaryConnectiveOperator):
     """
     Classical fuzzy disjunction operator: A ∨ B = ¬ (¬A & ¬B)
@@ -79,7 +79,7 @@ class OrLuk(OrDual):
         return f"OrLuk(stable={self.stable}, eps={self.eps})"
 
 
-@operator
+@fuzzy_operator
 class XOrClassical(BinaryConnectiveOperator):
     """
     XOR fuzzy disjunction operator: A ⊕ B = ¬(¬A & ¬B) & ¬(A & B)
