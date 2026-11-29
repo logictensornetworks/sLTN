@@ -16,6 +16,7 @@ from sltn.fol.formula import (
     Or,
     TermFormula,
     _BoundFormula,
+    _CallFormula,
 )
 from sltn.fol.term import FunctionApplication, TermAxisSelect, _CallTerm
 
@@ -23,7 +24,7 @@ from sltn.fol.term import FunctionApplication, TermAxisSelect, _CallTerm
 def _child_nodes(n: Any) -> list[Any]:
     """Return the direct AST children of *n*, for generic recursive tree walks."""
     match n:
-        case _CallTerm() | FunctionApplication() | AtomicFormula():
+        case _CallTerm() | _CallFormula() | FunctionApplication() | AtomicFormula():
             return list(n.args)
         case TermAxisSelect():
             return [n.base_term]

@@ -15,7 +15,6 @@ from typing import Any
 from sltn.fol.formula import (
     KB,
     And,
-    AtomicFormula,
     Equivalent,
     Exists,
     Forall,
@@ -26,6 +25,7 @@ from sltn.fol.formula import (
     Not,
     Or,
     TermFormula,
+    _CallFormula,
     as_formula,
     as_term,
 )
@@ -50,15 +50,9 @@ def _collect_all_structural_axis_strings(node: Any) -> set[str]:
         match n:
             case _NameTerm() | Variable() | Constant() | StructuralVariable():
                 found.update(n.axis_annotations)
-            case _CallTerm():
-                if n.output_axes is not None:
-                    found.update(n.output_axes)
-            case TermAxisSelect():
-                found.add(n.axis)
-            case AtomicFormula():
-                if n.structural_axes is not None:
-                    found.update(n.structural_axes)
-            case FormulaAxisSelect():
+            case _CallTerm() | _CallFormula():
+                found.update(n.output_axes or ())
+            case TermAxisSelect() | FormulaAxisSelect():
                 found.add(n.axis)
             case Forall() | Exists():
                 for group in n._var_groups:
@@ -109,10 +103,8 @@ def _rename_structural_axes_inplace(node: Any, mapping: dict[str, str]) -> None:
             case _NameTerm() | Variable() | Constant() | StructuralVariable():
                 if n.axis_annotations:
                     n.axis_annotations[:] = [m(a) for a in n.axis_annotations]
-            case _CallTerm() if n.output_axes is not None:
+            case _CallTerm() | _CallFormula() if n.output_axes is not None:
                 n.output_axes = [m(a) for a in n.output_axes]
-            case AtomicFormula() if n.structural_axes is not None:
-                n.structural_axes[:] = [m(a) for a in n.structural_axes]
             case TermAxisSelect() | FormulaAxisSelect():
                 n.axis = m(n.axis)
 
@@ -196,23 +188,15 @@ def _substitute(
                 return repl
             return _annotate_argument(repl, [_substitute_axis_name(a, subst) for a in node.axis_annotations], sig)
 
-        case _CallTerm():
+        case _CallTerm() | _CallFormula():
             new_output_axes = (
                 [_substitute_axis_name(ax, subst) for ax in node.output_axes]
                 if node.output_axes is not None else None
             )
-            return _CallTerm(node.symbol, [sub(a) for a in node.args], output_axes=new_output_axes)
+            return type(node)(node.symbol, [sub(a) for a in node.args], output_axes=new_output_axes)
 
         case TermAxisSelect():
             return TermAxisSelect(sub(node.base_term), node.index, _substitute_axis_name(node.axis, subst))
-
-        case AtomicFormula():
-            new_structural_axes = (
-                [_substitute_axis_name(ax, subst) for ax in node.structural_axes]
-                if node.structural_axes is not None else None
-            )
-            return AtomicFormula(node.symbol, *[sub(a) for a in node.args],
-                                 structural_axes=new_structural_axes)
 
         case TermFormula():
             return TermFormula(sub(node.term))
@@ -263,10 +247,8 @@ def _apply_call_axes(root: Any, axes: list[str], sym_name: str) -> None:
     match root:
         case TermFormula():
             return _apply_call_axes(root.term, axes, sym_name)
-        case AtomicFormula():
-            current, attr = root.structural_axes, "structural_axes"
-        case _CallTerm():
-            current, attr = root.output_axes, "output_axes"
+        case _CallTerm() | _CallFormula():
+            current = root.output_axes
         case _:
             raise ValueError(
                 f"Definition '{sym_name}' is called with output axes {axes}, but its body "
@@ -277,7 +259,7 @@ def _apply_call_axes(root: Any, axes: list[str], sym_name: str) -> None:
             f"Definition '{sym_name}' is called with output axes {axes}, but its body "
             f"already names {len(current)} output axis/axes {list(current)}."
         )
-    setattr(root, attr, axes)
+    root.output_axes = axes
     return None
 
 
@@ -317,11 +299,8 @@ def _axis_names(term: Any, sig: Any) -> set[str]:
     match term:
         case TermAxisSelect():
             return _axis_names(term.base_term, sig) - {term.axis}
-        case AtomicFormula() | _CallTerm():
-            if isinstance(term, AtomicFormula):
-                name, axes = term.pred_name, term.structural_axes
-            else:
-                name, axes = term.symbol, term.output_axes
+        case _CallTerm() | _CallFormula():
+            name, axes = term.symbol, term.output_axes
             arg_axes = set().union(*(_axis_names(a, sig) for a in term.args))
             target = _call_target(name, sig)
             if target is None:
@@ -464,10 +443,9 @@ def _instantiate(sym_name: str, defn: Any, args: list[Any], axes: list[str] | No
 def _expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> Any:
     """Recursively expand the definitions of *sig* (syntactic abbreviations) in a formula/term AST.
 
-    - **Formula level**: an :class:`~sltn.fol.formula.AtomicFormula` whose predicate
-      name is a definition is replaced by the instantiated body.
-    - **Term level**: a :class:`~sltn.fol.term._CallTerm` whose function name is a
-      definition is replaced by the instantiated body.
+    A call of a definition, :class:`~sltn.fol.formula._CallFormula` in formula position
+    or :class:`~sltn.fol.term._CallTerm` in term position, is replaced by the
+    instantiated body, converted to the kind of the position.
 
     Expansion is recursive so definitions may reference other definitions.
     *_active* holds the definitions being expanded, to report a cycle (possible
@@ -492,27 +470,16 @@ def _expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> A
             node.base_term = expand(node.base_term)
             return node
 
-        case _CallTerm():
+        case _CallTerm() | _CallFormula():
             node.args = [expand(a) for a in node.args]
-            sym_name = node.symbol
-            if sym_name in definitions:
-                defn = definitions[sym_name]
-                expanded = expand_body(sym_name, _instantiate(sym_name, defn, node.args, node.output_axes, sig))
-                _validate_definition_output(sym_name, defn, expanded, sig)
-                return as_term(expanded)
-            return node
-
-        case AtomicFormula():
-            new_args = [expand(a) for a in node.args]
-            sym_name = node.symbol if isinstance(node.symbol, str) else node.symbol.name
-            if sym_name in definitions:
-                defn = definitions[sym_name]
-                expanded = as_formula(_instantiate(sym_name, defn, new_args, node.structural_axes, sig))
-                _validate_definition_output(sym_name, defn, expanded, sig)
-                return expand_body(sym_name, expanded)
-            if new_args != list(node.args):
-                node = AtomicFormula(node.symbol, *new_args, structural_axes=node.structural_axes)
-            return node
+            defn = definitions.get(node.symbol)
+            if defn is None:
+                return node
+            # The expansion takes the kind of the position the definition is called in.
+            position = as_term if isinstance(node, _CallTerm) else as_formula
+            expanded = position(expand_body(node.symbol, _instantiate(node.symbol, defn, node.args, node.output_axes, sig)))
+            _validate_definition_output(node.symbol, defn, expanded, sig)
+            return expanded
 
         case TermFormula():
             return as_formula(expand(node.term))

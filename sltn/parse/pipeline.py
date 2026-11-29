@@ -33,6 +33,7 @@ from sltn.fol.formula import (
     StructuralRelation,
     TermFormula,
     _BoundFormula,
+    _CallFormula,
     as_formula,
     as_term,
 )
@@ -195,8 +196,8 @@ def check_definition_body(name: str, params: list[str], body: str, output_sort: 
     called: set[str] = set()
 
     def on_node(n: Any) -> None:
-        if isinstance(n, (_CallTerm, AtomicFormula)):
-            called.add(n.symbol if isinstance(n.symbol, str) else n.symbol.name)
+        if isinstance(n, (_CallTerm, _CallFormula)):
+            called.add(n.symbol)
 
     _walk_ast(body_ast, on_node)
     if name in called:
@@ -331,7 +332,7 @@ def _resolve(node: Formula | Term, sig: Signature) -> Formula | Term:
             return FunctionApplication(fn, [r(a) for a in node.args], output_axes=node.output_axes)
 
         case _CallTerm() if node.symbol in sig.predicates or node.symbol in sig.structural_relations:
-            return r(FormulaTerm(AtomicFormula(node.symbol, *node.args, structural_axes=node.output_axes)))
+            return r(FormulaTerm(_CallFormula(node.symbol, node.args, node.output_axes)))
 
         case _CallTerm():
             raise NameError(
@@ -339,21 +340,21 @@ def _resolve(node: Formula | Term, sig: Signature) -> Formula | Term:
                 f"Available functions: {list(sig.functions)}."
             )
 
-        case AtomicFormula() if node.pred_name in sig.predicates:
-            pred = sig.predicates[node.pred_name]
-            _check_output_annotation(pred, node.structural_axes, sig)
-            return AtomicFormula(pred, *map(r, node.args), structural_axes=node.structural_axes)
+        case _CallFormula() if node.symbol in sig.predicates:
+            pred = sig.predicates[node.symbol]
+            _check_output_annotation(pred, node.output_axes, sig)
+            return AtomicFormula(pred, *map(r, node.args), structural_axes=node.output_axes)
 
-        case AtomicFormula() if node.pred_name in sig.structural_relations:
-            rel = sig.structural_relations[node.pred_name]
-            return StructuralRelation(rel, *_relation_argument_names(rel, list(node.args), sig))
+        case _CallFormula() if node.symbol in sig.structural_relations:
+            rel = sig.structural_relations[node.symbol]
+            return StructuralRelation(rel, *_relation_argument_names(rel, node.args, sig))
 
-        case AtomicFormula() if node.pred_name in sig.functions:
-            return r(TermFormula(_CallTerm(node.pred_name, list(node.args), node.structural_axes)))
+        case _CallFormula() if node.symbol in sig.functions:
+            return r(TermFormula(_CallTerm(node.symbol, node.args, node.output_axes)))
 
-        case AtomicFormula():
+        case _CallFormula():
             raise NameError(
-                f"Predicate or structural relation '{node.pred_name}' is not declared in "
+                f"Predicate or structural relation '{node.symbol}' is not declared in "
                 f"signature '{sig.name}'. Available predicates: {list(sig.predicates)}, "
                 f"structural relations: {list(sig.structural_relations)}."
             )

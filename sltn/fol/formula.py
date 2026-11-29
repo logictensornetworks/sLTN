@@ -28,6 +28,7 @@ __all__ = [
     "Or",
     "StructuralRelation",
     "TermFormula",
+    "_CallFormula",
     "as_formula",
     "as_term",
 ]
@@ -159,16 +160,34 @@ class FormulaAxisSelect(Formula):
 
 # Atomic formula
 
-class AtomicFormula(Formula):
-    """P(t1, …, tn) — a predicate applied to a sequence of terms.
+class _CallFormula(Formula):
+    """Unresolved call ``P(t₁, …, tₙ)[out_axes]`` in formula position, as parsed.
 
-    ``symbol`` is a string name before signature resolution, and a
-    :class:`~sltn.signature.symbols.PredicateSymbol` object after.
+    Name resolution replaces it with an :class:`AtomicFormula`, a
+    :class:`StructuralRelation`, or the :class:`TermFormula` of a function application.
     """
+
+    def __init__(self, symbol: str, args: list, output_axes: list[str] | None = None) -> None:
+        self.symbol      = symbol
+        self.args        = args
+        self.output_axes = output_axes
+
+    def _compute_free_variables(self) -> set[str]:
+        return set().union(*(arg.free_variables for arg in self.args))
+
+    def __repr__(self) -> str:
+        args_str = ", ".join(map(str, self.args))
+        if self.output_axes is not None:
+            return f"{self.symbol}({args_str})[{', '.join(self.output_axes)}]"
+        return f"{self.symbol}({args_str})"
+
+
+class AtomicFormula(Formula):
+    """P(t1, …, tn) — a predicate applied to a sequence of terms."""
 
     def __init__(
         self,
-        symbol: str | PredicateSymbol,
+        symbol: PredicateSymbol,
         *args: Term,
         structural_axes: Sequence[str] | None = None,
     ) -> None:
@@ -178,33 +197,23 @@ class AtomicFormula(Formula):
 
     @property
     def pred_name(self) -> str:
-        return self.symbol if isinstance(self.symbol, str) else self.symbol.name
+        return self.symbol.name
 
     def _compute_free_variables(self) -> set[str]:
-        fvs: set[str] = set()
-        for arg in self.args:
-            fvs.update(arg.free_variables)
-        return fvs
+        return set().union(*(arg.free_variables for arg in self.args))
 
     def _compute_free_structural_variables(self) -> set[str]:
         return set(self._axis_dimensions())
 
     def _axis_dimensions(self) -> dict:
-        if isinstance(self.symbol, PredicateSymbol):
-            return _call_axis_dims(self.symbol, self.args, self.structural_axes)
-        axes: dict = {}
-        for arg in self.args:
-            axes.update(arg._axis_dimensions())
-        return axes
+        return _call_axis_dims(self.symbol, self.args, self.structural_axes)
 
     def __repr__(self) -> str:
         args_str = ", ".join(map(str, self.args))
         if self.structural_axes is not None:
             output_dims = self.structural_axes
-        elif isinstance(self.symbol, PredicateSymbol) and self.symbol.output_dims:
-            output_dims = [d.name for d in self.symbol.output_dims]
         else:
-            output_dims = []
+            output_dims = [d.name for d in self.symbol.output_dims]
         if output_dims:
             return f"{self.pred_name}({args_str})[{', '.join(output_dims)}]"
         return f"{self.pred_name}({args_str})"
@@ -219,18 +228,15 @@ class StructuralRelation(Formula):
     :class:`~sltn.signature.StructuralRelationSymbol`.  Produces an
     :class:`~sltn.interpretation.core.tensor.Tensor` with only structural
     axes and a boolean domain value — no regular variable axes.
-
-    ``symbol`` is a string name before signature resolution, and a
-    :class:`~sltn.signature.StructuralRelationSymbol` object after.
     """
 
-    def __init__(self, symbol: str | StructuralRelationSymbol, *var_names: str) -> None:
+    def __init__(self, symbol: StructuralRelationSymbol, *var_names: str) -> None:
         self.symbol = symbol
         self.var_names: tuple[str, ...] = var_names
 
     @property
     def pred_name(self) -> str:
-        return self.symbol if isinstance(self.symbol, str) else self.symbol.name
+        return self.symbol.name
 
     def _compute_free_variables(self) -> set[str]:
         return set()  # structural relations have no regular (individual) variable axes

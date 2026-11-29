@@ -11,7 +11,7 @@ accurate.
 import pytest
 
 from sltn import Signature
-from sltn.fol.formula import AtomicFormula
+from sltn.fol.formula import AtomicFormula, _CallFormula
 from sltn.fol.term import TermAxisSelect, FunctionApplication
 from sltn.parse.parser import parse_formula_string, parse_term_string
 
@@ -102,8 +102,8 @@ def test_parse_formula_string_low_level_repro():
     ast = parse_formula_string(
         "digit(x1[p])[p=0] =d d0", infix_preds=["=d"], infix_fns=None
     )
-    assert isinstance(ast, AtomicFormula)
-    assert ast.pred_name == "=d"
+    assert isinstance(ast, _CallFormula)   # unresolved: no Signature
+    assert ast.symbol == "=d"
 
 
 def test_parse_term_string_tokenizes_infix_pred_for_accurate_errors():

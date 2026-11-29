@@ -33,7 +33,6 @@ from typing import Any, Literal
 from sltn.fol.formula import (
     KB,
     And,
-    AtomicFormula,
     Equivalent,
     Exists,
     Forall,
@@ -44,6 +43,7 @@ from sltn.fol.formula import (
     Not,
     Or,
     TermFormula,
+    _CallFormula,
     as_formula,
     as_term,
 )
@@ -262,9 +262,9 @@ class _Classifier:
     def formula(self, n: Any) -> Formula:
         match n:
             case _Call() if n.name not in self._terms:
-                return AtomicFormula(n.name, *map(self.term, n.args), structural_axes=n.axes)
+                return _CallFormula(n.name, [self.term(a) for a in n.args], output_axes=n.axes)
             case _Op() if self._infix.get(n.op) == "pred":
-                return AtomicFormula(n.op, *map(self.term, n.args))
+                return _CallFormula(n.op, [self.term(a) for a in n.args])
             case _Op(op="not"):
                 return Not(self.formula(n.args[0]))
             case _Op() if n.op in _CONNECTIVES:
@@ -306,7 +306,7 @@ def _select(base: Formula | Term, axis: str, index: int) -> Formula | Term:
 
 def formula_not_term_error(source: str, formula: Formula, formulas: dict[str, str]) -> TypeError:
     """The error for a formula where a term is expected."""
-    name = formula.pred_name if isinstance(formula, AtomicFormula) else None
+    name = formula.symbol if isinstance(formula, _CallFormula) else None
     why = f": '{name}' is a {formulas[name]}" if name in formulas else ""
     return TypeError(f"'{source.strip()}' is a formula, not a term{why}. Parse it with sig.parse.")
 
