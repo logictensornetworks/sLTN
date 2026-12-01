@@ -1,4 +1,4 @@
-"""Tests for definition (macro) expansion: capture avoidance, aliases, selections, output axes."""
+"""Tests for definition (macro) expansion: capture avoidance, selections, output axes."""
 import pytest
 import torch
 
@@ -21,13 +21,15 @@ def test_body_quantifier_does_not_capture_argument():
     assert "y'" in text
 
 
-def test_declared_name_is_not_a_numbered_alias():
+def test_a_declared_name_that_is_an_alias_of_a_parameter_is_ambiguous():
     sig = Signature("s")
     sig.sort("E")
     sig.variable("y", "E")
     sig.constant("c1", "E")
     sig.predicate("R2", ["E", "E"])
-    sig.define("D", ["c"], "R2(c, c1)")
+    with pytest.raises(ValueError, match="'c1' in its body is both a declared symbol and an alias"):
+        sig.define("D", ["c"], "R2(c, c1)")
+    sig.define("D", ["a"], "R2(a, c1)")
     assert "R2(y, c1)" in _names(sig.parse("D(y)"))
 
 
@@ -40,7 +42,7 @@ def test_selection_axis_follows_call_site_axis():
     sig.variable("X", "E", dims=["S"])
     sig.variable("x", "E", dims=["S"])
     sig.predicate("C", ["E"])
-    sig.define("First", ["X"], "C(X[s][s=0])")
+    sig.define("First", ["X[s]"], "C(X[s][s=0])")
     phi = sig.parse("forall x: First(x[t])")
     interp = Interpretation(sig)
     interp[sig.sorts["E"]] = Real
@@ -50,27 +52,28 @@ def test_selection_axis_follows_call_site_axis():
     assert out.value.numel() == 1
 
 
-def test_call_site_output_axes_apply_to_body_root():
+def test_call_names_the_output_axes():
     sig = Signature("s")
     sig.sort("E")
     sig.dimension("T")
     sig.structural_variable("t", "T")
     sig.variable("x", "E")
     sig.predicate("PerStep", ["E"], output_dims=["T"])
-    sig.define("PS", ["a"], "PerStep(a)")
-    sig.parse("forall x: forall t: PS(x)[t]")
+    sig.define("PS", ["a"], "PerStep(a)[t]", output_axes=["t"])
+    assert repr(sig.parse("PS(x)[t1]")) == repr(sig.parse("PerStep(x)[t1]"))
+    with pytest.raises(ValueError, match="output axis"):
+        sig.parse("PS(x)")
 
 
-def test_call_site_output_axes_on_compound_body_rejected():
+def test_output_axes_of_a_compound_body():
     sig = Signature("s")
     sig.sort("E")
     sig.dimension("T")
     sig.structural_variable("t", "T")
     sig.variable("x", "E")
     sig.predicate("PerStep", ["E"], output_dims=["T"])
-    sig.define("Both", ["a"], "PerStep(a) & PerStep(a)")
-    with pytest.raises(ValueError, match="output axes"):
-        sig.parse("forall x: forall t: Both(x)[t]")
+    sig.define("Both", ["a"], "PerStep(a)[t] & PerStep(a)[t]", output_axes=["t"])
+    assert repr(sig.parse("Both(x)[t1]")) == repr(sig.parse("PerStep(x)[t1] & PerStep(x)[t1]"))
 
 
 def test_parameter_with_different_axis_annotations():
@@ -83,6 +86,5 @@ def test_parameter_with_different_axis_annotations():
     sig.variable("x", "E", dims=["S"])
     sig.predicate("C", ["E"])
     sig.structural_relation("next", ["S", "S"])
-    sig.define("Inc", ["X"], "forall s1 | next(s, s1): (C(X[s]) -> C(X[s1]))")
-    text = _names(sig.parse("forall x: forall s: Inc(x[t])"))   # the body names the axes s, s1
-    assert "x[s]" in text and "x[s1]" in text
+    sig.define("Inc", ["X[s]"], "forall s1 | next(s, s1): (C(X[s]) -> C(X[s1]))")
+    assert repr(sig.parse("Inc(x[t])")) == repr(sig.parse("forall s1 | next(t, s1): (C(x[t]) -> C(x[s1]))"))

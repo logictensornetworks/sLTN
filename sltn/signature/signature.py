@@ -336,49 +336,56 @@ class Signature:
     def define(
         self,
         name: str,
-        arg_names: list[str],
+        params: list[str],
         formula_body: str,
         infix: bool = False,
         input_sorts: Sequence[str | Sort] | None = None,
         output_sort: str | Sort | None = None,
-        input_dims: Sequence[str | Dimension] | None = None,
-        output_dims: Sequence[str | Dimension] | None = None,
+        output_axes: Sequence[str] | None = None,
     ) -> None:
-        """Register a derived predicate as a syntactic abbreviation (rewriting rule).
+        """Register a definition: a function or predicate given by a term or formula.
 
-        When :meth:`parse` encounters ``name(t1, …, tn)`` in a formula string,
-        it replaces it with *formula_body* with *arg_names[i]* substituted by
-        *ti* — at parse time, before symbol resolution or evaluation.
+        When :meth:`parse` encounters ``name(t1, …, tn)``, it replaces it with
+        *formula_body*, in which each parameter is replaced by its argument — at parse
+        time, before symbol resolution or evaluation.
+
+        A parameter may carry structural axes, ``"x[t]"``, and *output_axes* lists the
+        axes that the result adds. A call names each of them, as for a symbol with
+        dimensions: ``name(y[t5])[d2]``. The body is closed: its free variables are
+        parameters, and its free structural variables are axes of the head. An alias of
+        a parameter (``x1`` for ``x``) is bound in the body, and stands for the same
+        alias of the argument (``y1`` for ``y``).
         """
+        from sltn.parse.definitions import check_definition, parse_head
         self._check_name(name, "definition", infix=infix)
-        for p in arg_names:
+        params, param_axes, outputs = parse_head(name, list(params), list(output_axes or []), self)
+        for p in params:
             self._check_reserved_and_syntax(p)
-        if len(set(arg_names)) != len(arg_names):
-            raise ValueError(f"Definition '{name}' has duplicate parameter names: {list(arg_names)}.")
-        self._check_infix_arity(name, len(arg_names), infix)
+        if len(set(params)) != len(params):
+            raise ValueError(f"Definition '{name}' has duplicate parameter names: {params}.")
+        self._check_infix_arity(name, len(params), infix)
         self._warn_if_redeclared(name, "definition")
-        if input_sorts is not None and len(input_sorts) != len(arg_names):
+        if input_sorts is not None and len(input_sorts) != len(params):
             raise ValueError(
                 f"Definition '{name}' declares {len(input_sorts)} input_sorts "
-                f"but has {len(arg_names)} parameter(s)."
+                f"but has {len(params)} parameter(s)."
             )
 
         out_sort = self._resolve_sort(output_sort) if output_sort is not None else None
-        from sltn.parse.checks import check_definition_body
-        from sltn.parse.parser import parse_raw
-        with self.rollback_aliases_on_error():
-            check_definition_body(name, list(arg_names), parse_raw(formula_body, self, "any"), self)
-
-        self._definitions[name] = Definition(
+        defn = Definition(
             name=name,
-            params=list(arg_names),
+            params=params,
             body=formula_body,
             infix=infix,
             input_sorts=self._resolve_sorts(input_sorts),
             output_sort=out_sort,
-            input_dims=self._resolve_dims(input_dims),
-            output_dims=self._resolve_dims(output_dims),
+            param_axes=param_axes,
+            output_axes=outputs,
         )
+        from sltn.parse.parser import parse_raw
+        with self.rollback_aliases_on_error():
+            check_definition(defn, parse_raw(formula_body, self, "any"), self)
+        self._definitions[name] = defn
 
     # Lookup
     def resolve_structural_axis(self, name: str) -> str:

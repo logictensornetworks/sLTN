@@ -35,14 +35,29 @@ def is_identifier(name: str) -> bool:
     return _IDENT.fullmatch(name) is not None
 
 
+_ALIAS_SUFFIX = r"[0-9']+"   # an alias is a name followed by digits and/or primes
+
+
 def base_name_of(name: str) -> str:
     """Strip trailing primes and/or digits from *name* to get the alias base.
 
     Examples: ``'x\\''`` → ``'x'``, ``'x1'`` → ``'x'``, ``'t1'`` → ``'t'``.
     Returns *name* unchanged when no suffix is found.
     """
-    m = re.match(r"^(.+?)([0-9']+)$", name)
+    m = re.match(rf"^(.+?)({_ALIAS_SUFFIX})$", name)
     return m.group(1) if m else name
+
+
+def alias_of(name: str, bases: list[str]) -> tuple[str, str] | None:
+    """The name among *bases* of which *name* is an alias, with the suffix: with the base
+    ``x``, ``x1`` gives ``("x", "1")`` and ``x'`` gives ``("x", "'")``. The longest base
+    wins; ``None`` if *name* is no alias of a base."""
+    matches = [b for b in bases
+               if name.startswith(b) and re.fullmatch(_ALIAS_SUFFIX, name[len(b):])]
+    if not matches:
+        return None
+    base = max(matches, key=len)
+    return base, name[len(base):]
 
 
 @dataclass(frozen=True)

@@ -831,7 +831,7 @@ _CACHE_FORMULAS = [
     "forall d, e | nx(d, e): (P(x[d]) -> P(x[e]))",
     "Rise(x[d])[e] & P(x[d])",
     "(P(x[d]) & Q(x[e]))[d=-1]",
-    "Next(x) & P(x[d])",
+    "Next(x[e])[d] & P(x[d])",
     "forall u: (P(u) <-> Q(u))",
 ]
 
@@ -854,7 +854,7 @@ def cache_interp():
     sig.function("g", ["S"], "Bool")
     sig.predicate("Rise", ["S"], input_dims=["T"], output_dims=["T"])
     sig.structural_relation("nx", ["T", "T"])
-    sig.define("Next", ["a"], "forall e | nx(d, e): P(a[e])")
+    sig.define("Next", ["a[e]"], "forall e | nx(d, e): P(a[e])", output_axes=["d"])
 
     interp = Interpretation(sig)
     interp["S"] = Type("R1", shape=(1,))

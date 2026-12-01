@@ -2,253 +2,121 @@
 sltn.parse.definitions — Expansion of definitions, the first pass of the parse pipeline.
 
 A :class:`~sltn.signature.Definition` is a named macro declared via
-:meth:`Signature.define`.  This module provides :func:`expand_definitions`,
-which walks the raw AST produced by the parser and substitutes every
-definition call with the corresponding body, renaming body quantifiers that
-would capture an individual variable of the arguments. The sorts and axes of
-the arguments, needed to check a call, are read from resolved copies.
+:meth:`Signature.define`. Its body is closed: its free names are the names of its head,
+the parameters and their axes (``D(x[t])[d]``). :func:`expand_definitions` replaces each
+call with the body, by capture-avoiding substitution:
+
+- each parameter becomes its argument, each head axis the name the call gives it, and
+  an alias of a parameter (``x1`` for ``x``) the same alias of the argument (``y1``);
+- a name local to the body, bound or consumed by a symbol, keeps its name unless the
+  call brings it, and is then primed (``t'``).
+
+Each instance is checked as it is built, so that an error names the call it comes from.
 """
 from __future__ import annotations
 
 import copy
+import warnings
 from typing import Any
 
 from sltn.fol.formula import (
-    KB,
-    And,
-    Equivalent,
     Exists,
     Forall,
     FormulaAxisSelect,
     FormulaTerm,
-    Implies,
-    Not,
-    Or,
     TermFormula,
     _CallFormula,
     as_formula,
     as_term,
 )
 from sltn.fol.term import (
-    Constant,
-    StructuralVariable,
     TermAxisSelect,
-    Variable,
     _CallTerm,
     _NameTerm,
 )
-from sltn.fol.walk import _child_nodes, _names_in, _walk_ast
-from sltn.parse.checks import sort_name
+from sltn.fol.walk import (
+    _all_names,
+    _bound_names,
+    _free_names,
+    _map_children,
+    _names_in,
+    _walk_ast,
+)
+from sltn.parse.checks import (
+    annotate_free_structural_variables,
+    check_arguments,
+    sort_name,
+    validate_quantifiers,
+)
 from sltn.parse.parser import parse_raw
-from sltn.parse.resolve import resolve_names
-from sltn.parse.tokenizer import base_name_of
+from sltn.parse.resolve import _dimension_name_error, misused_name_error, resolve_names
+from sltn.parse.tokenizer import alias_of, base_name_of
 
-# Definition expansion
-
-def _collect_all_structural_axis_strings(node: Any) -> set[str]:
-    """Collect every structural axis name string appearing in *node*."""
-    found: set[str] = set()
-
-    def on_node(n: Any) -> None:
-        match n:
-            case _NameTerm() | Variable() | Constant() | StructuralVariable():
-                found.update(n.axis_annotations)
-            case _CallTerm() | _CallFormula():
-                found.update(n.output_axes or ())
-            case TermAxisSelect() | FormulaAxisSelect():
-                found.add(n.axis)
-            case Forall() | Exists():
-                for group in n._var_groups:
-                    found.update(group)
-
-    _walk_ast(node, on_node)
-    return found
-
-
-def _fresh_structural_axis(base: str, used: set[str]) -> str:
-    """A primed alias of *base* (``s1'``) not in *used*: it ranges over the same dimension."""
-    cand = base + "'"
-    while cand in used:
-        cand += "'"
-    return cand
-
-
-def _resolve_dst_clash_with_struct_quantifiers(repl: Any, dst: str) -> None:
-    """If *dst* is bound by ``Forall``/``Exists`` in *repl*, rename that binder (capture-avoid).
-
-    Needed when a definition maps ``s → s1`` but *repl* already contains ``∀ s1 | …`` from a
-    nested macro expansion: blind global renames would conflate the two roles.
-    """
-    def visit(n: Any) -> None:
-        # Children first: an inner binder of dst must be renamed before its outer one.
-        for child in _child_nodes(n):
-            visit(child)
-        if isinstance(n, (Forall, Exists)) and dst in n.var_names:
-            fresh = _fresh_structural_axis(dst, _collect_all_structural_axis_strings(repl))
-            n._var_groups = [[fresh if v == dst else v for v in group] for group in n._var_groups]
-            _rename_structural_axes_inplace(n.formula, {dst: fresh})
-            if n.guard is not None:
-                _rename_structural_axes_inplace(n.guard, {dst: fresh})
-
-    visit(repl)
-
-
-def _rename_structural_axes_inplace(node: Any, mapping: dict[str, str]) -> None:
-    """Rename structural axis name strings inside *node* (mutate in place)."""
-    if not mapping:
-        return
-
-    def m(ax: str) -> str:
-        return mapping.get(ax, ax)
-
-    def visit(n: Any) -> None:
-        match n:
-            case _NameTerm() | Variable() | Constant() | StructuralVariable():
-                if n.axis_annotations:
-                    n.axis_annotations[:] = [m(a) for a in n.axis_annotations]
-            case _CallTerm() | _CallFormula() if n.output_axes is not None:
-                n.output_axes = [m(a) for a in n.output_axes]
-            case TermAxisSelect() | FormulaAxisSelect():
-                n.axis = m(n.axis)
-
-    _walk_ast(node, visit)
-
-
-def _declared_names(sig: Any) -> set[str]:
-    """Names declared explicitly in *sig* (auto-registered aliases excluded)."""
-    names = {n for n in (*sig.variables, *sig.structural_variables) if sig.alias_base(n) is None}
-    return names | set(sig.constants) | set(sig.functions) | set(sig.predicates) \
-        | set(sig.dimensions) | set(sig.structural_relations)
-
-
-def _substitute_axis_name(name: str, subst: dict[str, Any]) -> str:
-    """Substitute a structural axis name via the term substitution map.
-
-    If *name* maps to a named symbol term in *subst*, returns that node's
-    logical ``name``.  Otherwise returns *name* unchanged.
-    """
-    if name in subst:
-        val = subst[name]
-        match val:
-            case _NameTerm() | Variable() | Constant() | StructuralVariable():
-                return val.name
-    return name
-
+# Renaming and substitution in raw trees
 
 def _fresh_name(base: str, used: set[str]) -> str:
+    """A primed alias of *base* (``t'``, ``t''``) not in *used*: it has the dimension or
+    sort of *base*."""
     cand = base + "'"
     while cand in used:
         cand += "'"
     return cand
 
 
-def _substitute(
-    node: Any,
-    subst: dict[str, Any],
-    *,
-    sig: Any,
-    avoid: frozenset[str] = frozenset(),
-) -> Any:
-    """Syntactically substitute symbol names from *subst* in a formula/term AST.
+def _rewrite(node: Any, env: dict[str, str], params: dict[str, tuple[Any, list[str]]],
+             choose: Any) -> Any:
+    """A copy of the raw tree *node* with its free names renamed by *env* and each
+    parameter in *params* replaced by its argument.
 
-    Replaces every symbol reference whose logical name is a key in *subst* with a
-    copy of ``subst[name]``; structural axis names that are keys (parameters bound
-    to structural variables) are substituted too. Used to instantiate a definition
-    body with the call-site arguments.
-
-    An annotation in the body names the axes of the argument there: ``a[s]`` with
-    ``a`` bound to ``x[t]`` gives ``x[s]``, and with ``a`` bound to ``sm(x[t])[t]``
-    gives ``sm(x[s])[s]`` (see :func:`_annotate_argument`). A bare ``a`` keeps the
-    argument as written.
-
-    *avoid* holds individual variable names free in the arguments: a quantifier in the
-    body binding one of them is renamed (``y`` → ``y'``) so the argument isn't captured.
+    A quantifier binds the new names ``choose(quantifier)``, which map its variables in
+    its scope. An annotation on a parameter names the axes of its argument: the axes that
+    the argument gave to the head (*read*) are renamed to it.
     """
-    def sub(n: Any, s: dict[str, Any] = subst) -> Any:
-        return _substitute(n, s, sig=sig, avoid=avoid)
+    def rw(n: Any, e: dict[str, str] = env) -> Any:
+        return _rewrite(n, e, params, choose)
+
+    def name(a: str) -> str:
+        return env.get(a, a)
 
     match node:
-        case _NameTerm() | Variable() | Constant() | StructuralVariable():
-            if node.name not in subst:
-                return node
-            repl = copy.deepcopy(subst[node.name])
-            if isinstance(node, StructuralVariable) or not node.axis_annotations:
-                return repl
-            return _annotate_argument(repl, [_substitute_axis_name(a, subst) for a in node.axis_annotations], sig)
-
+        case _NameTerm() if node.name in params:
+            arg, read = params[node.name]
+            if not node.axis_annotations:
+                return copy.deepcopy(arg)
+            return _rename_free(arg, dict(zip(read, map(name, node.axis_annotations), strict=True)))
+        case _NameTerm():
+            return _NameTerm(name(node.name), [name(a) for a in node.axis_annotations])
         case _CallTerm() | _CallFormula():
-            new_output_axes = (
-                [_substitute_axis_name(ax, subst) for ax in node.output_axes]
-                if node.output_axes is not None else None
-            )
-            return type(node)(node.symbol, [sub(a) for a in node.args], output_axes=new_output_axes)
-
+            outputs = [name(a) for a in node.output_axes] if node.output_axes is not None else None
+            return type(node)(node.symbol, [rw(a) for a in node.args], output_axes=outputs)
         case TermAxisSelect():
-            return TermAxisSelect(sub(node.base_term), node.index, _substitute_axis_name(node.axis, subst))
-
-        case TermFormula():
-            return TermFormula(sub(node.term))
-
-        case FormulaTerm():
-            return FormulaTerm(sub(node.formula))
-
+            return TermAxisSelect(rw(node.base_term), node.index, name(node.axis))
         case FormulaAxisSelect():
-            return FormulaAxisSelect(sub(node.base_formula),
-                                     axis=_substitute_axis_name(node.axis, subst), index=node.index)
-
-        case And() | Or() | Implies() | Equivalent():
-            return type(node)(sub(node.left), sub(node.right))
-
-        case Not():
-            return Not(sub(node.operand))
-
+            return FormulaAxisSelect(rw(node.base_formula), axis=name(node.axis), index=node.index)
         case Forall() | Exists():
-            rename: dict[str, str] = {}
-            for v in node.var_names:
-                if v in subst and isinstance(subst[v], (_NameTerm, Variable, Constant, StructuralVariable)):
-                    rename[v] = subst[v].name
-            non_renamed_bound = {v for v in node.var_names if v not in rename}
-            inner = {k: v for k, v in subst.items() if k not in non_renamed_bound}
-            captured = non_renamed_bound & avoid
-            if captured:
-                used = _names_in(node) | set(avoid)
-                for v in sorted(captured):
-                    fresh = _fresh_name(v, used)
-                    used.add(fresh)
-                    rename[v] = fresh
-                    inner[v] = _NameTerm(fresh)
-
-            new_var_groups = [[rename.get(v, v) for v in group] for group in node._var_groups]
-            new_guard = sub(node.guard, inner) if node.guard is not None else None
-            return type(node)(new_var_groups, sub(node.formula, inner), guard=new_guard)
-
-        case KB():
-            return KB([sub(c) for c in node.clauses],
-                      validate=False)   # names are not resolved yet; the pipeline validates the KB
-
-        case _:
-            return node
+            new = choose(node)
+            inner = {**env, **new}
+            guard = rw(node.guard, inner) if node.guard is not None else None
+            return type(node)([[new[v] for v in g] for g in node._var_groups],
+                              rw(node.formula, inner), guard=guard)
+        case _:   # connectives, conversions and KBs carry no names of their own
+            return _map_children(node, rw)
 
 
-def _apply_call_axes(root: Any, axes: list[str], sym_name: str) -> None:
-    """Put the call-site output annotation ``D(…)[axes]`` on the expanded body's root."""
-    match root:
-        case TermFormula():
-            return _apply_call_axes(root.term, axes, sym_name)
-        case _CallTerm() | _CallFormula():
-            current = root.output_axes
-        case _:
-            raise ValueError(
-                f"Definition '{sym_name}' is called with output axes {axes}, but its body "
-                f"is a {type(root).__name__}, not a single predicate/function application."
-            )
-    if current is not None and len(current) != len(axes):
-        raise ValueError(
-            f"Definition '{sym_name}' is called with output axes {axes}, but its body "
-            f"already names {len(current)} output axis/axes {list(current)}."
-        )
-    root.output_axes = axes
-    return None
+def _rename_free(node: Any, mapping: dict[str, str]) -> Any:
+    """A copy of *node* with its free names renamed by *mapping*. A quantifier of *node*
+    that binds a new name is renamed apart, so that it captures nothing."""
+    targets = set(mapping.values())
+    used = _all_names(node) | targets
+
+    def choose(q: Any) -> dict[str, str]:
+        new = {}
+        for v in q.var_names:
+            new[v] = _fresh_name(v, used) if v in targets else v
+            used.add(new[v])
+        return new
+
+    return _rewrite(node, mapping, {}, choose)
 
 
 # Sorts and axes of raw subtrees, read from a resolved copy
@@ -271,14 +139,228 @@ def _dimension_name(axis: str, sig: Any) -> str:
     return dim.name if dim is not None else axis
 
 
-# Definition instantiation
+# The head of a definition, checked at its declaration
+
+def parse_head(name: str, params: list[str], outputs: list[str] | None, sig: Any
+               ) -> tuple[list[str], list[list[str]], list[str]]:
+    """The names of the parameters of a definition, their axes, and its output axes,
+    from its head (``["x[t]", "y"]`` and ``["d"]``).
+
+    A parameter is a name with an optional annotation. Its axes, and the output axes,
+    are structural variables (or aliases); the axes of one parameter are distinct, and
+    the output axes are distinct and disjoint from the axes of the parameters.
+    """
+    names: list[str] = []
+    axes: list[list[str]] = []
+    for param in params:
+        try:
+            parsed = parse_raw(param, sig, "term")
+        except (ValueError, TypeError, NameError):
+            parsed = None
+        match parsed:
+            case _NameTerm():
+                node = parsed
+            case _:
+                raise ValueError(
+                    f"Definition '{name}': parameter '{param}' must be a name, optionally "
+                    f"with its axes, as 'x' or 'x[t]'."
+                )
+        if len(set(node.axis_annotations)) != len(node.axis_annotations):
+            raise ValueError(f"Definition '{name}': parameter '{param}' names an axis twice.")
+        if sig.dimension_of(node.name) is not None:
+            raise ValueError(
+                f"Definition '{name}': the parameter '{node.name}' is a structural variable. "
+                f"Name the axes of a parameter in the head, as 'x[{node.name}]'."
+            )
+        names.append(node.name)
+        axes.append(list(node.axis_annotations))
+    outputs = list(outputs or [])
+    inputs = [a for param_axes in axes for a in param_axes]
+    for v in dict.fromkeys(inputs + outputs):
+        if sig.is_dimension_name(v):
+            raise _dimension_name_error(v)
+        if sig.dimension_of(v) is None:
+            raise ValueError(
+                f"Definition '{name}': '{v}' is not a structural variable. The axes in the "
+                f"head of a definition are named by structural variables (or their aliases), "
+                f"which give their dimensions."
+            )
+    if len(set(outputs)) != len(outputs) or set(inputs) & set(outputs):
+        raise ValueError(
+            f"Definition '{name}' declares the output axes {outputs}: they must be distinct, "
+            f"and distinct from the axes of the parameters {sorted(set(inputs))}."
+        )
+    return names, axes, outputs
+
+
+def _parameter_of(name: str, defn: Any, sig: Any) -> tuple[str, str] | None:
+    """The parameter of *defn* that *name* refers to, with the alias suffix: the parameter
+    itself (``("x1", "")`` when ``x1`` is a parameter), or the one it is an alias of
+    (``("x", "1")``); ``None`` otherwise. A parameter is never an alias of another one,
+    and a structural name (``a1`` over a dimension) never an alias of a parameter."""
+    if name in defn.params:
+        return name, ""
+    if sig.dimension_of(name) is not None or sig.is_dimension_name(name):
+        return None
+    return alias_of(name, defn.params)
+
+
+def check_definition(defn: Any, body: Any, sig: Any) -> None:
+    """Check the raw *body* of *defn* when the definition is declared.
+
+    - The body calls only declared symbols and earlier definitions, never *defn* itself:
+      definitions are expanded when formulas are parsed, so a recursive one would never
+      terminate.
+    - Every other name is a parameter, an alias of one (``x1``, ``x'`` for ``x``, even
+      when ``x`` is also a declared variable), or a declared symbol; a name that is both
+      a declared symbol and an alias of a parameter is ambiguous.
+    - The body is closed: its free variables are parameters, and an alias of a parameter
+      is bound in it. (A free structural variable that is not in the head must be
+      consumed by a symbol of the body; this is checked at each call, when the axes of
+      the arguments are known.)
+    - Every output axis occurs free in the body, and no quantifier binds a parameter.
+    - A parameter (or an alias of one) annotated in the body has its axes in the head,
+      and each annotation names an axis over the dimension of the head axis in the same
+      position.
+
+    A parameter that does not occur in the body, even through an alias, raises a warning.
+    """
+    _check_names(defn, body, sig)
+    _check_closed(defn, body, sig)
+    _walk_ast(body, lambda n: _check_annotation(defn, n, sig))
+    used = {(_parameter_of(n, defn, sig) or (n,))[0] for n in _names_in(body)}
+    unused = [p for p in defn.params if p not in used]
+    if unused:
+        warnings.warn(
+            f"Definition '{defn.name}': parameter(s) {unused} do not occur in the body '{body}'.",
+            stacklevel=3,
+        )
+
+
+def _check_names(defn: Any, body: Any, sig: Any) -> None:
+    """The body calls declared symbols and earlier definitions, never *defn* itself; every
+    other name is a parameter, an alias of one that is not also a declared symbol, or a
+    declared symbol."""
+    called: set[str] = set()
+
+    def on_call(n: Any) -> None:
+        if isinstance(n, (_CallTerm, _CallFormula)):
+            called.add(n.symbol)
+
+    _walk_ast(body, on_call)
+    if defn.name in called:
+        raise ValueError(
+            f"Definition '{defn.name}' is recursive: its body uses '{defn.name}'. Definitions "
+            f"are expanded when formulas are parsed, so they cannot refer to themselves."
+        )
+    for n in sorted(called - set(sig.definitions)):
+        _check_declared(defn, n, sig)
+    for n in sorted(_names_in(body) - set(defn.params)):
+        misused = misused_name_error(n, sig) if n in sig.predicates else None
+        if misused is not None:
+            raise misused
+        alias = _parameter_of(n, defn, sig)
+        if alias is None:
+            _check_declared(defn, n, sig)
+        elif _declared_in_own_right(n, sig):
+            raise ValueError(
+                f"Definition '{defn.name}': '{n}' in its body is both a declared symbol and an "
+                f"alias of the parameter '{alias[0]}'. Rename the parameter."
+            )
+
+
+def _check_closed(defn: Any, body: Any, sig: Any) -> None:
+    """The body is closed: its free variables are parameters, aliases of parameters are
+    bound, its output axes are free, and no quantifier binds a parameter."""
+    free = _free_names(body) - set(defn.params)
+    for n in sorted(free):
+        alias = _parameter_of(n, defn, sig)
+        if alias is not None:
+            raise ValueError(
+                f"Definition '{defn.name}': '{n}', an alias of the parameter '{alias[0]}', "
+                f"occurs free in its body '{defn.body}'. Bind it in the body ('exists {n}: "
+                f"...'), or make it a parameter of its own."
+            )
+    loose = sorted(n for n in free if _is_individual(n, sig))
+    if loose:
+        raise ValueError(
+            f"Definition '{defn.name}': the variable(s) {loose} occur free in its body "
+            f"'{defn.body}' but are not parameters of its head '{defn.head()}'. Add them "
+            f"to the parameters, or bind them in the body."
+        )
+    missing = [v for v in defn.output_axes if v not in free]
+    if missing:
+        raise ValueError(
+            f"Definition '{defn.name}': the output axis/axes {missing} do not occur free "
+            f"in its body '{defn.body}'."
+        )
+    rebound = sorted(set(defn.params) & _bound_names(body))
+    if rebound:
+        raise ValueError(
+            f"Definition '{defn.name}': its body binds the parameter(s) {rebound}. "
+            f"Rename the quantified variable."
+        )
+
+
+def _check_declared(defn: Any, name: str, sig: Any) -> None:
+    if name in sig.definitions:
+        return
+    try:
+        sig.get(name)
+    except KeyError:
+        if sig.alias(name) is None:
+            raise NameError(
+                f"Definition '{defn.name}': its body uses '{name}', which is not declared. "
+                f"Declare it (or define it) before '{defn.name}'."
+            ) from None
+
+
+def _declared_in_own_right(name: str, sig: Any) -> bool:
+    """Whether *name* is a declared symbol, not an alias of a variable."""
+    try:
+        sig.get(name)
+    except KeyError:
+        return False
+    return sig.alias_base(name) is None
+
+
+def _check_annotation(defn: Any, n: Any, sig: Any) -> None:
+    """Check an annotated parameter, or alias of one, *n* of the body against the head."""
+    if not (isinstance(n, _NameTerm) and n.axis_annotations):
+        return
+    param = _parameter_of(n.name, defn, sig)
+    if param is None:
+        return
+    param = param[0]
+    axes = defn.param_axes[defn.params.index(param)]
+    if not axes:
+        raise ValueError(
+            f"Definition '{defn.name}': the body writes '{n}', so the head declares the axes "
+            f"of '{param}', as '{param}[{', '.join(n.axis_annotations)}]', and a call names them."
+        )
+    if len(n.axis_annotations) != len(axes) or any(
+            _dimension_name(a, sig) != _dimension_name(h, sig)
+            for a, h in zip(n.axis_annotations, axes, strict=False)):
+        raise ValueError(
+            f"Definition '{defn.name}': the body writes '{n}', but the head gives '{param}' "
+            f"the axes [{', '.join(axes)}]. Annotate it with as many axes, over the same "
+            f"dimensions, in the same order."
+        )
+
+
+# A call of a definition
+
+def _is_individual(name: str, sig: Any) -> bool:
+    if sig.dimension_of(name) is not None or sig.is_dimension_name(name):
+        return False
+    return name in sig.variables or base_name_of(name) in sig.variables
+
 
 def _validate_definition_call(sym_name: str, defn: Any, args: list[Any], sig: Any) -> None:
     if len(args) != len(defn.params):
         raise TypeError(
             f"Definition '{sym_name}' expects {len(defn.params)} argument(s), got {len(args)}."
         )
-
     for i, (arg, expected_sort) in enumerate(zip(args, defn.input_sorts, strict=False)):
         actual_sort = _sort_of(arg, sig)
         if actual_sort is None:
@@ -292,22 +374,11 @@ def _validate_definition_call(sym_name: str, defn: Any, args: list[Any], sig: An
                 f"expected '{expected_sort.name}'."
             )
 
-    if defn.input_dims:
-        present = {name: dim for a in args for name, dim in _axes_of(a, sig).items()}
-        present_axis_names, present_dim_names = set(present), set(present.values())
-        missing = [d.name for d in defn.input_dims if d.name not in present_dim_names]
-        if missing:
-            raise ValueError(
-                f"Definition '{sym_name}': missing required input structural dim(s) {missing}. "
-                f"Present axis names: {sorted(present_axis_names)} "
-                f"(resolved to dimensions: {sorted(present_dim_names)})."
-            )
 
-
-def _validate_definition_output(sym_name: str, defn: Any, expanded: Any, sig: Any) -> None:
+def _check_output_sort(sym_name: str, defn: Any, actual_sort: str | None) -> None:
+    """Raise unless the instance of *defn* has the declared output sort, if any."""
     if defn.output_sort is None:
         return
-    actual_sort = _sort_of(as_term(expanded), sig)
     if actual_sort is None:
         raise TypeError(
             f"Definition '{sym_name}': cannot infer output sort to validate expected "
@@ -320,69 +391,171 @@ def _validate_definition_output(sym_name: str, defn: Any, expanded: Any, sig: An
         )
 
 
-def _is_individual(name: str, sig: Any) -> bool:
-    if name in sig.structural_variables or name in sig.dimensions:
-        return False
-    return name in sig.variables or base_name_of(name) in sig.variables
+def _axes_read(sym_name: str, defn: Any, args: list[Any], sig: Any) -> list[list[str]]:
+    """For each argument, the names it gives to the axes of its parameter.
 
-
-def _annotate_argument(arg: Any, axes: list[str], sig: Any) -> Any:
-    """*arg* with its structural axes named *axes*, as the body's ``a[axes]`` requires.
-
-    A name (``x`` or ``x[t]``) takes the annotation directly. A compound argument has
-    each of its free axes renamed to the annotation over the same dimension; a
-    dimension with no free axis, or with several, is an error.
+    A name argument gives them in its annotation, one per axis. A compound argument
+    gives, for each axis, its one free axis over the same dimension, read from a
+    resolved copy: ``Embed(x[s])[d]`` gives ``s`` and ``d`` to the axes ``[s, d]``.
     """
-    if isinstance(arg, (_NameTerm, Variable, Constant, StructuralVariable)):
-        arg.axis_annotations = list(axes)
-        return arg
-    free = _axes_of(arg, sig)
-    mapping: dict[str, str] = {}
-    for axis in axes:
-        dim = _dimension_name(axis, sig)
-        over_dim = sorted(f for f, d in free.items() if d == dim)
-        if len(over_dim) != 1 or over_dim[0] in mapping:
+    read: list[list[str]] = []
+    for param, axes, arg in zip(defn.params, defn.param_axes, args, strict=True):
+        head = f"{param}[{', '.join(axes)}]"
+        if not axes:
+            read.append([])
+        elif isinstance(arg, _NameTerm):
+            if len(arg.axis_annotations) != len(axes):
+                raise ValueError(
+                    f"'{sym_name}': '{arg}' names {len(arg.axis_annotations)} axis/axes, but the "
+                    f"parameter '{head}' has {len(axes)}: name each axis, as "
+                    f"'{arg.name}[{', '.join(axes)}]'."
+                )
+            read.append(list(arg.axis_annotations))
+        else:
+            free = _axes_of(arg, sig)
+            names = []
+            for axis in axes:
+                dim = _dimension_name(axis, sig)
+                over = sorted(n for n, d in free.items() if d == dim)
+                if len(over) != 1:
+                    raise ValueError(
+                        f"'{sym_name}': the parameter '{head}' takes the axis of '{arg}' over "
+                        f"dimension '{dim}', but '{arg}' has {len(over)} free axis/axes over "
+                        f"it ({over})."
+                    )
+                names.append(over[0])
+            if len(set(names)) != len(names):
+                raise ValueError(
+                    f"'{sym_name}': the parameter '{head}' has {len(axes)} axes, but '{arg}' "
+                    f"gives them the names {names}, which are not distinct."
+                )
+            read.append(names)
+    return read
+
+
+def _axis_names(sym_name: str, defn: Any, read: list[list[str]], output_axes: list[str] | None
+                ) -> dict[str, str]:
+    """The name that the call gives to each head axis: ``D(y[t5])[d2]`` against the head
+    ``D(x[t])[d]`` gives ``{t: t5, d: d2}``."""
+    names: dict[str, str] = {}
+
+    def bind(axis: str, name: str) -> None:
+        if names.get(axis, name) != name:
             raise ValueError(
-                f"Cannot name an axis of '{arg}' '{axis}': it has {len(over_dim)} free "
-                f"axis/axes over dimension '{dim}' ({over_dim}), so the annotation is ambiguous."
+                f"Definition '{sym_name}': its head uses the axis '{axis}' for several "
+                f"arguments, which name it both '{names[axis]}' and '{name}'."
             )
-        mapping[over_dim[0]] = axis
-    mapping = {old: new for old, new in mapping.items() if old != new}
-    for new in set(mapping.values()):
-        _resolve_dst_clash_with_struct_quantifiers(arg, new)
-    _rename_structural_axes_inplace(arg, mapping)
-    return arg
+        names[axis] = name
+
+    for axes, given in zip(defn.param_axes, read, strict=True):
+        for axis, name in zip(axes, given, strict=True):
+            bind(axis, name)
+    outputs = defn.output_axes
+    if len(output_axes or []) != len(outputs):
+        raise ValueError(
+            f"'{sym_name}(...)' has the output axis/axes {outputs}: name them, as for a "
+            f"symbol with output dimensions, '{sym_name}(...)[{', '.join(outputs)}]'."
+            if outputs else
+            f"'{sym_name}(...)[{', '.join(output_axes or [])}]': '{sym_name}' has no output "
+            f"axes, so it takes no annotation."
+        )
+    for axis, name in zip(outputs, output_axes or [], strict=True):
+        bind(axis, name)
+    return names
 
 
-def _parameter_subst(sym_name: str, defn: Any, args: list[Any], body_ast: Any, sig: Any) -> dict[str, Any]:
-    """Map each parameter to its argument, and each alias of a parameter in the body
-    (``U1``, ``U'`` for ``U``) to the same alias of a variable argument (``x1``, ``x'``)."""
-    subst: dict[str, Any] = dict(zip(defn.params, args, strict=True))
-    declared = _declared_names(sig)
-    for name in _names_in(body_ast):
-        base = base_name_of(name)
-        if name in subst or base not in defn.params or name in declared:
+def _parameter_aliases(sym_name: str, defn: Any, body: Any, args: list[Any], sig: Any
+                       ) -> dict[str, str]:
+    """The aliases of parameters written in *body*, each mapped to the same alias of the
+    argument: ``x1`` with the argument ``y`` of ``x`` gives ``y1``. The argument must be
+    a variable, since only a variable has aliases."""
+    found: dict[str, str] = {}
+    for n in sorted(_all_names(body)):
+        alias = _parameter_of(n, defn, sig)
+        if alias is None or not alias[1]:   # not an alias, or a parameter itself
             continue
-        arg = subst[base]
-        if not isinstance(arg, _NameTerm):
-            raise TypeError(
-                f"Definition '{sym_name}': its body uses '{name}', an alias of parameter "
-                f"'{base}', but the argument '{arg}' is not a variable and has no alias."
+        arg = args[defn.params.index(alias[0])]
+        if not (isinstance(arg, _NameTerm) and _is_individual(arg.name, sig)):
+            raise ValueError(
+                f"'{sym_name}': its body uses '{n}', an alias of the parameter '{alias[0]}', so "
+                f"the argument of '{alias[0]}' must be a variable, which has aliases, not '{arg}'."
             )
-        subst[name] = _NameTerm(arg.name + name[len(base):])
-    return subst
+        found[n] = arg.name + alias[1]
+    return found
 
 
-def _instantiate(sym_name: str, defn: Any, args: list[Any], axes: list[str] | None, sig: Any) -> Any:
-    """The body of *defn* with *args* substituted for its parameters."""
+def _annotate_bare_parameters(body: Any, defn: Any, sig: Any) -> None:
+    """Annotate, in place, each bare parameter of *body* that has axes in the head, or alias
+    of one, with those axes: ``x`` stands for ``x[t]`` with the head ``D(x[t])``."""
+    def on_node(n: Any) -> None:
+        if isinstance(n, _NameTerm) and not n.axis_annotations:
+            param = _parameter_of(n.name, defn, sig)
+            if param is not None:
+                n.axis_annotations = list(defn.param_axes[defn.params.index(param[0])])
+
+    _walk_ast(body, on_node)
+
+
+def _instantiate(call: Any, defn: Any, sig: Any) -> tuple[Any, frozenset[str], dict[str, str]]:
+    """The body of *defn* instantiated for *call*, with the names that the call brings and
+    the local names of the body that were renamed (new name to name in the body)."""
+    sym_name, args = call.symbol, call.args
     _validate_definition_call(sym_name, defn, args, sig)
-    body_ast = parse_raw(defn.body, sig, "any")
-    subst = _parameter_subst(sym_name, defn, args, body_ast, sig)
-    avoid = frozenset(n for a in args for n in _names_in(a) if _is_individual(n, sig))
-    expanded = _substitute(body_ast, subst, sig=sig, avoid=avoid)
-    if axes is not None:
-        _apply_call_axes(expanded, list(axes), sym_name)
-    return expanded
+    body = parse_raw(defn.body, sig, "any")
+    _annotate_bare_parameters(body, defn, sig)
+    read = _axes_read(sym_name, defn, args, sig)
+    axis_names = _axis_names(sym_name, defn, read, call.output_axes)
+    aliases = _parameter_aliases(sym_name, defn, body, args, sig)
+    body_names = _all_names(body)
+    from_call = set(axis_names.values()).union(*map(_free_names, args))
+    used = body_names | from_call | set().union(*map(_all_names, args))
+
+    def local(n: str) -> str:
+        """The new name of a name local to the body: its own name, or for an alias of a
+        parameter the same alias of the argument, unless the call brings that name or the
+        body uses it otherwise; it is then primed, so that it captures nothing."""
+        new = aliases.get(n, n)
+        if new in from_call or (new != n and new in body_names):
+            new = _fresh_name(new, used)
+        used.add(new)
+        return new
+
+    # a free structural name of the body that is not in the head is local too: an axis
+    # that a symbol of the body consumes
+    heads = {a for axes in defn.param_axes for a in axes} | set(defn.output_axes)
+    consumed = sorted(n for n in _free_names(body) - set(defn.params) - heads
+                      if sig.dimension_of(n) is not None)
+    renamed = {n: local(n) for n in consumed}
+    params = {p: (arg, r) for p, arg, r in zip(defn.params, args, read, strict=True)}
+    instance = _rewrite(body, axis_names | renamed, params,
+                        lambda q: {v: local(v) for v in q.var_names})
+    return instance, frozenset(from_call), {new: n for n, new in renamed.items()}
+
+
+def _check_instance(call: Any, defn: Any, instance: Any, from_call: frozenset[str],
+                    origin: dict[str, str], sig: Any) -> None:
+    """Check a resolved copy of *instance*, the expansion of *call*, as the pipeline would,
+    so that an error is reported with the call it comes from. Then check that the
+    instance leaves free only axes named by the call, and has the declared output sort.
+
+    *origin* maps a renamed local name of the instance to its name in the body.
+    """
+    context = f"In '{call}', which expands to '{instance}'"
+    try:
+        node = resolve_names(copy.deepcopy(instance), sig)
+        check_arguments(node)
+        annotate_free_structural_variables(node, sig)
+        validate_quantifiers(node, sig)
+    except (ValueError, TypeError, NameError) as e:
+        raise type(e)(f"{context}: {e}") from e
+    leaked = sorted(origin.get(a, a) for a in node._free_structural_variables - from_call)
+    if leaked:
+        raise ValueError(
+            f"{context}: the body of '{defn.name}' leaves the axis/axes {leaked} free, but "
+            f"its head '{defn.head()}' does not name them. Add them to the axes of a "
+            f"parameter ('x[t]') or to output_axes, or bind them in the body."
+        )
+    _check_output_sort(call.symbol, defn, sort_name(as_term(node)))
 
 
 def expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> Any:
@@ -390,14 +563,14 @@ def expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> An
 
     A call of a definition, :class:`~sltn.fol.formula._CallFormula` in formula position
     or :class:`~sltn.fol.term._CallTerm` in term position, is replaced by the
-    instantiated body, converted to the kind of the position.
+    instantiated body, converted to the kind of the position. Each instance is checked
+    as it is built (:func:`_check_instance`), so that an error names the innermost call
+    it comes from.
 
     Expansion is recursive so definitions may reference other definitions.
     *_active* holds the definitions being expanded, to report a cycle (possible
     after a definition is redeclared) instead of recursing forever.
     """
-    definitions = sig.definitions
-
     def expand(n: Any) -> Any:
         return expand_definitions(n, sig, _active)
 
@@ -407,53 +580,19 @@ def expand_definitions(node: Any, sig: Any, _active: tuple[str, ...] = ()) -> An
             raise ValueError(f"Definitions are recursive: {cycle}. A definition cannot refer to itself.")
         return expand_definitions(body, sig, (*_active, name))
 
+    node = _map_children(node, expand)   # the arguments of a call first
     match node:
-        case _NameTerm() | Variable() | Constant() | StructuralVariable():
-            return node
-
-        case TermAxisSelect():
-            node.base_term = expand(node.base_term)
-            return node
-
-        case _CallTerm() | _CallFormula():
-            node.args = [expand(a) for a in node.args]
-            defn = definitions.get(node.symbol)
-            if defn is None:
-                return node
+        case _CallTerm() | _CallFormula() if node.symbol in sig.definitions:
+            defn = sig.definitions[node.symbol]
             # The expansion takes the kind of the position the definition is called in.
             position = as_term if isinstance(node, _CallTerm) else as_formula
-            expanded = position(expand_body(node.symbol, _instantiate(node.symbol, defn, node.args, node.output_axes, sig)))
-            _validate_definition_output(node.symbol, defn, expanded, sig)
-            return expanded
-
-        case TermFormula():
-            return as_formula(expand(node.term))
-
+            instance, from_call, origin = _instantiate(node, defn, sig)
+            instance = expand_body(node.symbol, instance)
+            _check_instance(node, defn, instance, from_call, origin, sig)
+            return position(instance)
+        case TermFormula():   # an expanded term may be a converted formula: unwrap it
+            return as_formula(node.term)
         case FormulaTerm():
-            return as_term(expand(node.formula))
-
-        case FormulaAxisSelect():
-            node.base_formula = expand(node.base_formula)
-            return node
-
-        case And() | Or() | Implies() | Equivalent():
-            node.left  = expand(node.left)
-            node.right = expand(node.right)
-            return node
-
-        case Not():
-            node.operand = expand(node.operand)
-            return node
-
-        case Forall() | Exists():
-            node.formula = expand(node.formula)
-            if node.guard is not None:
-                node.guard = expand(node.guard)
-            return node
-
-        case KB():
-            node.clauses = [expand(c) for c in node.clauses]
-            return node
-
+            return as_term(node.formula)
         case _:
             return node

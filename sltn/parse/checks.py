@@ -1,8 +1,7 @@
 """
 sltn.parse.checks — Checks and annotations of ASTs.
 
-:func:`check_definition_body` checks the parsed body of a definition when it is
-declared. The other passes run, in this order, on every resolved AST:
+The passes run, in this order, on every resolved AST:
 
 - :func:`check_arguments`                    — number and sorts of the arguments, and
                                                 Bool sort of the terms used as formulas
@@ -14,7 +13,6 @@ declared. The other passes run, in this order, on every resolved AST:
 """
 from __future__ import annotations
 
-import warnings
 from typing import TYPE_CHECKING, Any
 
 from sltn.fol.formula import (
@@ -31,7 +29,6 @@ from sltn.fol.formula import (
     StructuralRelation,
     TermFormula,
     _BoundFormula,
-    _CallFormula,
 )
 from sltn.fol.term import (
     Constant,
@@ -40,11 +37,8 @@ from sltn.fol.term import (
     Term,
     TermAxisSelect,
     Variable,
-    _CallTerm,
 )
-from sltn.fol.walk import _child_nodes, _names_in, _walk_ast
-from sltn.parse.resolve import misused_name_error
-from sltn.parse.tokenizer import base_name_of
+from sltn.fol.walk import _child_nodes, _walk_ast
 from sltn.signature.symbols import PredicateSymbol
 
 if TYPE_CHECKING:
@@ -336,51 +330,3 @@ def validate_kb_clauses(node: Any) -> None:
         if isinstance(n, KB):
             n.check_clauses()
     _walk_ast(node, check)
-
-
-# Definition bodies
-
-def check_definition_body(name: str, params: list[str], body: Formula | Term, sig: Signature) -> None:
-    """Check the parsed *body* of a definition when it is declared.
-
-    The body may call only declared symbols and earlier definitions, never the
-    definition itself: definitions are expanded when formulas are parsed, so a
-    recursive one would never terminate. Every other name in the body must be a
-    parameter, an alias of one, or a declared symbol. An unused parameter raises
-    a warning.
-    """
-    called: set[str] = set()
-
-    def on_node(n: Any) -> None:
-        if isinstance(n, (_CallTerm, _CallFormula)):
-            called.add(n.symbol)
-
-    _walk_ast(body, on_node)
-    if name in called:
-        raise ValueError(
-            f"Definition '{name}' is recursive: its body uses '{name}'. Definitions are "
-            f"expanded when formulas are parsed, so they cannot refer to themselves."
-        )
-    names = _names_in(body)
-    for n in sorted(names - set(params)):
-        misused = misused_name_error(n, sig) if n in sig.predicates else None
-        if misused is not None:
-            raise misused
-    for n in sorted(called | (names - set(params))):
-        # An alias of a parameter (U1 for U) becomes the alias of the argument.
-        if n in sig.definitions or base_name_of(n) in params:
-            continue
-        try:
-            sig.get(n)
-        except KeyError:
-            if sig.alias(n) is None:
-                raise NameError(
-                    f"Definition '{name}': its body uses '{n}', which is not declared. "
-                    f"Declare it (or define it) before '{name}'."
-                ) from None
-    unused = [p for p in params if p not in names]
-    if unused:
-        warnings.warn(
-            f"Definition '{name}': parameter(s) {unused} do not occur in the body '{body}'.",
-            stacklevel=3,
-        )

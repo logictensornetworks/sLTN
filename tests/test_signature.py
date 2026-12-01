@@ -331,25 +331,20 @@ def test_define_infix():
     assert isinstance(phi, AtomicFormula)
 
 
-def test_define_with_metadata_prints_arity_and_dims():
+def test_define_prints_its_head():
     sig = Signature("s")
-    image = sig.sort("Image")
-    sig.dimension("t")
-    digit = sig.dimension("digit")
-    sig.function("mnist", ["Image"], "Image", output_dims=[digit])
-    sig.define(
-        "is_zero",
-        ["x"],
-        "mnist(x)[digit][digit=0]",
-        input_sorts=["Image"],
-        output_sort="Image",
-        input_dims=["t"],
-        output_dims=["digit"],
-    )
+    sig.sort("Image")
+    sig.dimension("T")
+    sig.structural_variable("t", "T")
+    sig.dimension("Digit")
+    sig.structural_variable("d", "Digit")
+    sig.function("mnist", ["Image"], "Image", input_dims=["T"], output_dims=["Digit"])
+    sig.define("score", ["x[t]"], "mnist(x[t])[d]", input_sorts=["Image"],
+               output_sort="Image", output_axes=["d"])
 
     r = repr(sig)
     assert "Definitions:" in r
-    assert "is_zero" in r
+    assert "score(x[t])[d] := mnist(x[t])[d]" in r
 
 
 def test_define_metadata_length_is_validated():
@@ -372,15 +367,16 @@ def test_define_metadata_input_sort_checked_during_parse():
         sig.parse("Alias(x)")
 
 
-def test_define_metadata_input_dims_checked_during_parse():
+def test_define_call_names_the_axes_of_the_head():
     sig = Signature("s")
-    s = sig.sort("S")
-    sig.dimension("t")
+    sig.sort("S")
+    sig.dimension("T")
+    sig.structural_variable("t", "T")
     sig.predicate("P", ["S"])
-    sig.variable("x", s)
-    sig.define("Alias", ["a"], "P(a)", input_dims=["t"])
+    sig.variable("x", "S", dims=["T"])
+    sig.define("Alias", ["a[t]"], "P(a[t])")
 
-    with pytest.raises(ValueError, match="missing required input structural dim"):
+    with pytest.raises(ValueError, match="name each axis"):
         sig.parse("Alias(x)")
 
 
@@ -394,8 +390,8 @@ def test_define_input_dims_accepts_structural_axis_alias():
     sig.structural_variable("d", "D")
     sig.predicate("P", [Tok], input_dims=[sig.dimensions["S"]], output_dims=[sig.dimensions["D"]])
     sig.variable("x", Tok, dims=["S"])
-    sig.define("Emb", ["X"], "P(X[s])[d]", input_dims=["S"], output_dims=["D"])
-    sig.parse("Emb(x[s1])")
+    sig.define("Emb", ["X[s]"], "P(X[s])[d]", output_axes=["d"])
+    assert sig.parse("Emb(x[s1])[d]").free_structural_variables == {"d"}
 
 
 def test_define_body_annotation_names_the_output_axes():
@@ -411,12 +407,12 @@ def test_define_body_annotation_names_the_output_axes():
     sig.structural_variable("v", vdim)
     sig.function("G", [Tok], "Bool", input_dims=[sdim], output_dims=[sdim, vdim])
     sig.variable("x", Tok, dims=["S"])
-    sig.define("F", ["X"], "G(X[s])[s,v]")
-    term = sig.parse("F(x[s1])")
+    sig.define("F", ["X[s]"], "G(X[s])[s,v]", output_axes=["v"])
+    term = sig.parse("F(x[s1])[v1]")
     assert isinstance(term, TermFormula)
     inner = term.term
     assert isinstance(inner, FunctionApplication)
-    assert inner.output_axes == ["s", "v"]
+    assert inner.output_axes == ["s1", "v1"]
 
 
 def test_define_distinct_param_axis_indices_duplicate_subtree():
@@ -437,19 +433,13 @@ def test_define_distinct_param_axis_indices_duplicate_subtree():
     sig.predicate("=f", ["Bool", "Bool"], input_dims=["V", "V"], infix=True)
     sig.predicate("Head", ["Bool", "Bool"], input_dims=["S", "S", "D"], output_dims=["S", "S"])
     sig.function("Val", ["Bool"], "Bool", input_dims=["D"], output_dims=["D"])
-    sig.define(
-        "Embed",
-        ["X"],
-        "OneHotEncoding(X[s])[v] =f Table[v,d]",
-        input_dims=[],
-        output_dims=["D"],
-    )
+    sig.define("Embed", ["X[s]"], "OneHotEncoding(X[s])[v] =f Table[v,d]", output_axes=["d"])
     sig.define(
         "L0",
-        ["X"],
+        ["X[s, d]"],
         "(∀ s1 | Head(X[s,d], X[s1,d])[s,s1] : Val(X[s1,d])[d]) ∨ X[s,d]",
     )
-    phi = sig.parse("L0(Embed(x[s]))")
+    phi = sig.parse("L0(Embed(x[s])[d])")
     assert isinstance(phi, Or)
     forall = phi.left
     assert isinstance(forall, Forall)
@@ -476,25 +466,14 @@ def test_define_input_dims_sees_structural_axes_on_defined_symbol_atomic_formula
     sig.function("OneHotEncoding", ["Token"], "Bool", output_dims=["V"])
     sig.predicate("SimilarityV", ["Bool", "Bool"], input_dims=["V", "V"])
     sig.predicate("SimilarityD", ["Bool", "Bool"], input_dims=["D", "D"])
-    sig.define(
-        "Embed",
-        ["X"],
-        "SimilarityV(OneHotEncoding(X[s])[v], Table[v,d])",
-        input_dims=["S"],
-        output_dims=["D"],
-    )
-    sig.define(
-        "DeEmbed",
-        ["X"],
-        "SimilarityD(X[s,d], Table[v,d])",
-        input_dims=["D"],
-        output_dims=["V"],
-    )
-    inner = sig.parse("Embed(x[s])")
+    sig.define("Embed", ["X[s]"], "SimilarityV(OneHotEncoding(X[s])[v], Table[v,d])",
+               output_axes=["d"])
+    sig.define("DeEmbed", ["X[s, d]"], "SimilarityD(X[s,d], Table[v,d])", output_axes=["v"])
+    inner = sig.parse("Embed(x[s])[d]")
     assert inner.free_structural_variables == {"s", "d"}
-    assert sig.parse("DeEmbed(Embed(x[s]))").free_structural_variables == {"s", "v"}
-    with pytest.raises(ValueError, match="missing required input structural dim"):
-        sig.parse("DeEmbed(OneHotEncoding(x[s])[v])")
+    assert sig.parse("DeEmbed(Embed(x[s])[d])[v]").free_structural_variables == {"s", "v"}
+    with pytest.raises(ValueError, match="free axis/axes over it"):
+        sig.parse("DeEmbed(OneHotEncoding(x[s])[v])[v]")
 
 
 def test_define_metadata_output_sort_checked_during_parse():
@@ -597,8 +576,8 @@ def test_define_formula_body_quantifier_or_struct_symref_parses():
     sig.variable("X", Tok, dims=[s, d])
     sig.variable("M", "Bool", dims=[s, d])
     body = "(forall s1 | Head_L2(X[s,d], X[s1,d])[s,s1] : Value_L2(X[s,d])) ∨ M[s,d]"
-    sig.define("L2", ["X"], body)
-    phi = sig.parse("L2(X)")
+    sig.define("L2", ["X[s, d]", "M[s, d]"], body)
+    phi = sig.parse("L2(X[s, d], M[s, d])")
     assert isinstance(phi, Or)
     assert isinstance(phi.left, Forall)
     assert isinstance(phi.right, TermFormula)
@@ -688,14 +667,14 @@ def test_parse_term_with_sig_expands_sig_define():
     sig.constant("Table", "Bool", dims=["V", "D"])
     sig.function("OneHotEncoding", ["Tok"], "Bool", output_dims=["V"])
     sig.predicate("=f", ["Bool", "Bool"], input_dims=["V", "V"], infix=True)
-    sig.define("Encode", ["X"], "OneHotEncoding(X[s])[v]")
-    sig.define("Embed", ["X"], "OneHotEncoding(X[s])[v] =f Table[v,d]", input_dims=[], output_dims=["D"])
+    sig.define("Encode", ["X[s]"], "OneHotEncoding(X[s])[v]", output_axes=["v"])
+    sig.define("Embed", ["X[s]"], "OneHotEncoding(X[s])[v] =f Table[v,d]", output_axes=["d"])
 
-    ast = parse_term("Encode(x[s])", sig)
+    ast = parse_term("Encode(x[s])[v]", sig)
     assert isinstance(ast, FunctionApplication) and ast.symbol.name == "OneHotEncoding"
     # A definition whose body is a formula expands to a formula, not a term.
     with pytest.raises(TypeError, match="is a formula, not a term"):
-        parse_term("Embed(x[s])", sig)
+        parse_term("Embed(x[s])[d]", sig)
 
 
 def test_define_term_body_in_formula_position_parses():

@@ -74,8 +74,8 @@ class Definition:
     infix: bool = False
     input_sorts: list[Sort] = field(default_factory=list)
     output_sort: Sort | None = None
-    input_dims: list[Dimension] = field(default_factory=list)
-    output_dims: list[Dimension] = field(default_factory=list)
+    param_axes: list[list[str]] = field(default_factory=list)
+    output_axes: list[str] = field(default_factory=list)
 
     @property
     def kind(self) -> str | None:
@@ -84,12 +84,18 @@ class Definition:
             return None
         return "formula" if self.output_sort.name == "Bool" else "term"
 
-    def sig_line(self) -> str:
-        if self.infix and len(self.params) == 2:
-            head = f"{self.params[0]} {self.name} {self.params[1]}"
+    def head(self) -> str:
+        """The head as written in a call: ``D(x[t], y)[d]``."""
+        axes = self.param_axes or [[] for _ in self.params]
+        params = [f"{p}[{', '.join(a)}]" if a else p for p, a in zip(self.params, axes, strict=True)]
+        if self.infix and len(params) == 2:
+            head = f"{params[0]} {self.name} {params[1]}"
         else:
-            head = f"{self.name}({', '.join(self.params)})"
-        return f"{head} := {self.body}"
+            head = f"{self.name}({', '.join(params)})"
+        return head + (f"[{', '.join(self.output_axes)}]" if self.output_axes else "")
+
+    def sig_line(self) -> str:
+        return f"{self.head()} := {self.body}"
 
 
 # Sort
