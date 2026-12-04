@@ -147,7 +147,7 @@ class Dimension(Symbol):
     def sig_line(self) -> str:
         line = self.name if self.sort is None else f"{self.name}: {self.sort.name}"
         if self.labels is not None:
-            line += f"  [{', '.join(str(l) for l in self.labels)}]"
+            line += f"  [{', '.join(str(label) for label in self.labels)}]"
         return line
 
     def __repr__(self) -> str:

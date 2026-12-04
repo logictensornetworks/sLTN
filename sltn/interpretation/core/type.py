@@ -42,7 +42,7 @@ class Type:
                     f"shape length ({len(shape)}); got axis_names={axis_names}, shape={shape}"
                 )
             self.axis_names = list(axis_names)
-        
+
         self.domain_axes = [Axis(name=name, role='domain') for name in self.axis_names]
 
     def __eq__(self, other):
@@ -86,29 +86,29 @@ def _is_complex(x: torch.Tensor) -> bool:
 
 
 # Define some common types
-Bool = Type(name="Bool", 
-            shape=(1,), 
-            constraint=_is_bool_like, 
+Bool = Type(name="Bool",
+            shape=(1,),
+            constraint=_is_bool_like,
             axis_names=["bool"])
 
-Int = Type(name="Int", 
-           shape=(1,), 
-           constraint=_is_int, 
+Int = Type(name="Int",
+           shape=(1,),
+           constraint=_is_int,
            axis_names=["int"])
 
-Real = Type(name="Real", 
-            shape=(1,), 
-            constraint=_is_float, 
+Real = Type(name="Real",
+            shape=(1,),
+            constraint=_is_float,
             axis_names=["real"])
 
-PositiveReal = Type(name="PositiveReal", 
-                    shape=(1,), 
-                    constraint=_is_positive_float, 
+PositiveReal = Type(name="PositiveReal",
+                    shape=(1,),
+                    constraint=_is_positive_float,
                     axis_names=["positive_real"])
 
-Complex = Type(name="Complex", 
-               shape=(1,), 
-               constraint=_is_complex, 
+Complex = Type(name="Complex",
+               shape=(1,),
+               constraint=_is_complex,
                axis_names=["complex"])
 
 
