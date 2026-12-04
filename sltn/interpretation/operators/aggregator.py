@@ -223,6 +223,140 @@ class AggregDual(AggregationOperator):
         return 1. - self.agg_op(1. - xs, dim=dim, keepdim=keepdim, mask=mask, **kwargs)
 
 
+@fuzzy_operator
+class AggregAczelAlsina(AggregationOperator):
+    """Aczél–Alsina fuzzy aggregation, ``exp(-(sum_i (-log x_i) ** p) ** (1 / p))``: the
+    Aczél–Alsina t-norm extended to many arguments, a ∀.
+
+    It is the p-norm of the values ``u_i = -log x_i``, which map 1 to 0 and 0 to infinity.
+    ``p = 1`` is the product (:class:`AggregProd`) and ``p → ∞`` the minimum, so ``p``
+    moves from the one to the other, as in :class:`AggregPMeanError`. Unlike a mean, it
+    agrees with classical logic on crisp values (0 as soon as one argument is 0, 1 if all
+    are 1) and stays close to it near them: a single argument ``1 - δ`` among ones gives
+    ``1 - δ``. Every argument receives a gradient, the smallest ones the largest share.
+    With a mask it is ``exp(-(sum_i w_i u_i ** p) ** (1 / p))``: an entry of weight 0 is
+    left out, and the empty ∀ is 1.
+
+    Parameters
+    ----------
+    p : float
+        At least 1; ``float("inf")`` gives the minimum.
+    stable : bool
+        If ``True``, maps inputs to ``[eps, 1]`` with :func:`pi_0`, so that values and
+        gradients stay finite at 0. Otherwise an argument 0 gives a value below the
+        smallest positive float, and no gradient to that argument.
+    eps : float
+        Shift used by :func:`pi_0` when *stable* is ``True``.
+    """
+    p: float = 2
+    stable: bool = DEFAULT_STABLE
+    eps: float = DEFAULT_EPS
+
+    def __call__(self, xs, dim=None, keepdim=False, mask=None, p=None, stable=None):
+        p = self.p if p is None else p
+        stable = self.stable if stable is None else stable
+        if not p >= 1:
+            raise ValueError(f"p must be at least 1, got {p}.")
+        if stable:
+            xs = pi_0(xs, self.eps)
+        u = -torch.log(xs.clamp_min(torch.finfo(xs.dtype).tiny))
+        w = None
+        if mask is not None:
+            u, w = _mask_weights(u, mask)
+            u = torch.where(w > 0, u, torch.zeros_like(u))   # a left-out entry counts as 1
+        dims = tuple(range(u.ndim)) if dim is None else (dim,) if isinstance(dim, int) else tuple(dim)
+        # The p-norm is computed as m * (sum (u / m) ** p) ** (1 / p), with m the largest u,
+        # so that u ** p neither overflows nor underflows for large p.
+        m = torch.amax(u, dim=dims, keepdim=True)
+        if p == float("inf"):
+            norm = m
+        else:
+            safe_m = torch.where(m > 0, m, torch.ones_like(m))
+            r = torch.pow(u / safe_m, p)
+            if w is not None:
+                r = w * r
+            s = r.sum(dim=dims, keepdim=True)
+            norm = m * torch.pow(torch.where(m > 0, s, torch.ones_like(s)), 1 / p)
+        if not keepdim:
+            norm = norm.squeeze(dims) if norm.ndim else norm
+        return torch.exp(-norm)
+
+
+class AggregAczelAlsinaDual(AggregDual):
+    """The dual of :class:`AggregAczelAlsina`: ``1 - exp(-(sum_i (-log(1 - x_i)) ** p) ** (1 / p))``,
+    the Aczél–Alsina t-conorm, an ∃.
+
+    ``p = 1`` is the probabilistic sum (:class:`AggregProbSum`) and ``p → ∞`` the maximum.
+    It is exactly 1 as soon as one argument is 1, whatever the others: ``-log(1 - x)`` maps 1
+    to infinity, so the p-norm is infinite. If every argument is below 1, so is the value.
+    A single argument ``1 - δ`` among zeros gives ``1 - δ``, whereas a mean lowers it. Many
+    small values add up: n arguments ``ε`` give about ``n ** (1 / p) * ε``.
+    """
+    __slots__ = ()
+
+    def __init__(self, p=2, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
+        super().__init__(AggregAczelAlsina(p=p, stable=stable, eps=eps))
+
+    @property
+    def p(self):
+        """``p`` of the Aczél–Alsina ∀, where it is stored; assigning it sets it there."""
+        return self.agg_op.p
+
+    @p.setter
+    def p(self, value):
+        self.agg_op.p = value
+
+    def __repr__(self):
+        return f"AggregAczelAlsinaDual(p={self.p}, stable={self.stable}, eps={self.eps})"
+
+
+class AggregProd(AggregAczelAlsina):
+    """Product fuzzy aggregation, ``prod(x_i)``: the product t-norm extended to many
+    arguments, a ∀ (e.g. ``G`` over time in the product semantics of LTLf).
+
+    It is :class:`AggregAczelAlsina` with ``p = 1``, which ``p`` keeps. Unlike a mean, every
+    argument receives a gradient, and the value decreases with the number of arguments.
+    With a mask it is ``prod(x_i ** w_i)``: an entry of weight 0 is left out, and a soft
+    weight lowers its influence.
+
+    Parameters
+    ----------
+    stable : bool
+        If ``True``, maps inputs to ``[eps, 1]`` with :func:`pi_0`. Otherwise an argument
+        at exactly 0 gives no gradient, since the product is computed from logarithms.
+    eps : float
+        Shift used by :func:`pi_0` when *stable* is ``True``.
+    """
+    __slots__ = ()
+
+    def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
+        super().__init__(p=1, stable=stable, eps=eps)
+
+    def __setattr__(self, name, value):
+        if name == "p" and value != 1:
+            raise AttributeError(f"AggregProd has p = 1; use AggregAczelAlsina(p={value}) for another exponent.")
+        super().__setattr__(name, value)
+
+    def __call__(self, xs, dim=None, keepdim=False, mask=None, stable=None):
+        return super().__call__(xs, dim=dim, keepdim=keepdim, mask=mask, p=1, stable=stable)
+
+    def __repr__(self):
+        return f"AggregProd(stable={self.stable}, eps={self.eps})"
+
+
+class AggregProbSum(AggregAczelAlsinaDual):
+    """Probabilistic-sum fuzzy aggregation, the dual of :class:`AggregProd`:
+    ``1 - prod(1 - x_i)``, an ∃ (e.g. ``F`` over time in the product semantics of LTLf).
+    It is :class:`AggregAczelAlsinaDual` with ``p = 1``."""
+    __slots__ = ()
+
+    def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
+        AggregDual.__init__(self, AggregProd(stable=stable, eps=eps))
+
+    def __repr__(self):
+        return f"AggregProbSum(stable={self.stable}, eps={self.eps})"
+
+
 class AggregPMeanError(AggregDual):
     """pMeanError fuzzy aggregation operator, the dual of :class:`AggregPMean`:
     ``1 - pMean(1 - xs)``."""

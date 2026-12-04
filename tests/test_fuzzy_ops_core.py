@@ -485,3 +485,201 @@ def test_guard_evaluation_leaves_the_operators_unchanged():
     interp["B"] = lambda v: 1 - v
     interp("forall x | ((A(x) -> B(x)) or not A(x)): B(x)")
     assert interp.logic.Implies.stable and interp.logic.Or.stable and interp.logic.And.stable
+
+
+# ---------------------------------------------------------------------------
+# AggregProd / AggregProbSum: the product t-norm and t-conorm over many arguments
+# ---------------------------------------------------------------------------
+
+def test_aggregprod_is_the_product_over_the_dims() -> None:
+    x = torch.rand(3, 4, 5)
+    op = fuzzy_ops.AggregProd(stable=False)
+    assert torch.allclose(op(x, dim=1), x.prod(dim=1))
+    assert torch.allclose(op(x, dim=(0, 2)), x.prod(dim=2).prod(dim=0))
+    assert torch.allclose(op(x, dim=(0, 2), keepdim=True), x.prod(dim=2, keepdim=True).prod(dim=0, keepdim=True))
+    assert torch.allclose(op(x), x.prod())
+
+
+def test_aggregprobsum_is_the_dual_of_aggregprod() -> None:
+    x = torch.rand(3, 4)
+    op = fuzzy_ops.AggregProbSum(stable=False)
+    assert torch.allclose(op(x, dim=1), 1 - (1 - x).prod(dim=1))
+    assert op.stable is False and isinstance(op.agg_op, fuzzy_ops.AggregProd)
+    assert repr(op) == f"AggregProbSum(stable=False, eps={op.eps})"
+
+
+def test_aggregprod_mask_leaves_out_entries() -> None:
+    x = torch.tensor([[0.5, 0.2, 0.8]])
+    mask = torch.tensor([[1.0, 0.0, 1.0]])
+    assert torch.allclose(fuzzy_ops.AggregProd(stable=False)(x, dim=1, mask=mask), torch.tensor([0.4]))
+    assert torch.allclose(fuzzy_ops.AggregProbSum(stable=False)(x, dim=1, mask=mask), torch.tensor([0.9]))
+    empty = torch.zeros_like(mask)
+    assert torch.allclose(fuzzy_ops.AggregProd(stable=False)(x, dim=1, mask=empty), torch.tensor([1.0]))
+
+
+def test_aggregprod_gives_every_argument_a_gradient() -> None:
+    """Unlike the min, every argument of the product receives a gradient."""
+    x = torch.tensor([0.9, 0.5, 0.7], requires_grad=True)
+    fuzzy_ops.AggregProd()(x, dim=0).backward()
+    assert (x.grad != 0).all()
+    y = torch.tensor([0.9, 0.5, 0.7], requires_grad=True)
+    fuzzy_ops.AggregMin()(y, dim=0).backward()
+    assert (y.grad != 0).sum() == 1
+
+
+def test_aggregprod_soft_mask_gradient_is_finite_at_zero() -> None:
+    x = torch.tensor([0.0, 0.5], requires_grad=True)
+    mask = torch.tensor([0.5, 1.0])
+    fuzzy_ops.AggregProd()(x, dim=0, mask=mask).backward()
+    assert torch.isfinite(x.grad).all()
+
+
+def test_aggregprod_as_structural_quantifiers() -> None:
+    """Product semantics of G and F over a time axis: ∀ t is the product, ∃ t the
+    probabilistic sum, restricted by a guard."""
+    from sltn import Interpretation, Signature, Type
+
+    sig = Signature("s")
+    sig.sort("S")
+    sig.dimension("T")
+    sig.structural_variable("t", "T")
+    sig.variable("x", "S", dims=["T"])
+    sig.predicate("P", ["S"])
+    sig.structural_relation("After", ["T", "T"])
+    interp = Interpretation(sig)
+    interp["S"] = Type("R1", shape=(1,))
+    v = torch.tensor([[0.9, 0.5, 0.8]])
+    interp["x"] = v.unsqueeze(-1)
+    interp["P"] = lambda a: a
+    interp["After"] = torch.triu(torch.ones(3, 3))
+    interp.logic["∀,T"] = fuzzy_ops.AggregProd(stable=False)
+    interp.logic["∃,T"] = fuzzy_ops.AggregProbSum(stable=False)
+    g = interp("(forall t1 | After(t, t1): P(x[t1]))[t=1]").value.reshape(-1)
+    f = interp("(exists t1 | After(t, t1): P(x[t1]))[t=1]").value.reshape(-1)
+    assert torch.allclose(g, torch.tensor([0.5 * 0.8]))
+    assert torch.allclose(f, torch.tensor([1 - 0.5 * 0.2]))
+
+
+# ---------------------------------------------------------------------------
+# AggregAczelAlsina / AggregAczelAlsinaDual: from the product (p = 1) to min/max (p → ∞)
+# ---------------------------------------------------------------------------
+
+def test_aczel_alsina_with_p_one_is_the_product() -> None:
+    x = torch.rand(3, 4) * 0.98 + 0.01
+    mask = torch.tensor([[1.0, 0.0, 1.0, 0.5]])
+    for kwargs in ({"dim": 1}, {"dim": (0, 1)}, {"dim": 1, "keepdim": True}, {"dim": 1, "mask": mask}):
+        assert torch.allclose(fuzzy_ops.AggregAczelAlsina(p=1, stable=False)(x, **kwargs),
+                              fuzzy_ops.AggregProd(stable=False)(x, **kwargs), atol=1e-6)
+        assert torch.allclose(fuzzy_ops.AggregAczelAlsinaDual(p=1, stable=False)(x, **kwargs),
+                              fuzzy_ops.AggregProbSum(stable=False)(x, **kwargs), atol=1e-6)
+    assert fuzzy_ops.AggregAczelAlsina(p=1, stable=False)(x).item() == pytest.approx(x.prod().item(), rel=1e-4)
+
+
+def test_aczel_alsina_tends_to_min_and_max() -> None:
+    x = torch.tensor([[0.3, 0.9, 0.6], [0.8, 0.7, 0.95]])
+    for p, tol in ((50, 0.02), (float("inf"), 1e-6)):
+        assert torch.allclose(fuzzy_ops.AggregAczelAlsina(p=p, stable=False)(x, dim=1), x.min(dim=1).values, atol=tol)
+        assert torch.allclose(fuzzy_ops.AggregAczelAlsinaDual(p=p, stable=False)(x, dim=1), x.max(dim=1).values, atol=tol)
+
+
+@pytest.mark.parametrize("p", [1, 2, 4, 100])
+def test_aczel_alsina_is_classical_on_crisp_values(p) -> None:
+    exists = fuzzy_ops.AggregAczelAlsinaDual(p=p, stable=False)
+    forall = fuzzy_ops.AggregAczelAlsina(p=p, stable=False)
+    x = torch.tensor([[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0], [1.0, 0.0, 1.0, 1.0]])
+    assert exists(x, dim=1).tolist() == [1.0, 0.0, 1.0, 1.0]
+    assert torch.allclose(forall(x, dim=1), torch.tensor([0.0, 0.0, 1.0, 0.0]), atol=1e-30)
+    # One argument 1 makes the ∃ exactly 1, whatever the others.
+    y = torch.tensor([0.3, 0.2, 1.0, 0.4])
+    assert exists(y, dim=0).item() == 1.0
+
+
+@pytest.mark.parametrize("p", [1, 2, 4])
+def test_aczel_alsina_is_close_to_classical_near_crisp_values(p) -> None:
+    # Unlike a mean, a single argument 1 - δ among zeros keeps its value, for any number of arguments.
+    for n in (2, 20, 200):
+        x = torch.zeros(n)
+        x[3 % n] = 0.99
+        assert fuzzy_ops.AggregAczelAlsinaDual(p=p, stable=False)(x, dim=0).item() == pytest.approx(0.99, abs=1e-5)
+        assert fuzzy_ops.AggregAczelAlsina(p=p, stable=False)(1 - x, dim=0).item() == pytest.approx(0.01, abs=1e-5)
+    assert fuzzy_ops.AggregPMean(p=p, stable=False)(x, dim=0).item() < 0.6
+
+
+def test_aczel_alsina_mask_leaves_out_entries() -> None:
+    x = torch.tensor([[0.5, 0.0, 0.8]])
+    mask = torch.tensor([[1.0, 0.0, 1.0]])
+    for p in (1, 3):
+        assert torch.allclose(fuzzy_ops.AggregAczelAlsina(p=p, stable=False)(x, dim=1, mask=mask),
+                              fuzzy_ops.AggregAczelAlsina(p=p, stable=False)(x[:, [0, 2]], dim=1))
+    empty = torch.zeros_like(mask)
+    assert fuzzy_ops.AggregAczelAlsina(stable=False)(x, dim=1, mask=empty).tolist() == [1.0]
+    assert fuzzy_ops.AggregAczelAlsinaDual(stable=False)(x, dim=1, mask=empty).tolist() == [0.0]
+
+
+@pytest.mark.parametrize("stable", [True, False])
+@pytest.mark.parametrize("values", [[1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.5], [0.2, 0.9, 0.6]])
+@pytest.mark.parametrize("p", [1, 2, 8, float("inf")])
+def test_aczel_alsina_gradient_is_finite(stable, values, p) -> None:
+    mask = torch.tensor([1.0, 0.5, 1.0])
+    for op in (fuzzy_ops.AggregAczelAlsina(p=p, stable=stable), fuzzy_ops.AggregAczelAlsinaDual(p=p, stable=stable)):
+        for m in (None, mask):
+            x = torch.tensor(values, requires_grad=True)
+            op(x, dim=0, mask=m).backward()
+            assert torch.isfinite(x.grad).all()
+
+
+def test_aczel_alsina_gives_every_argument_a_gradient() -> None:
+    x = torch.tensor([0.9, 0.5, 0.7], requires_grad=True)
+    fuzzy_ops.AggregAczelAlsina(p=4)(x, dim=0).backward()
+    assert (x.grad > 0).all() and x.grad[1] == x.grad.max()   # the smallest argument gets the largest share
+
+
+def test_aczel_alsina_settings() -> None:
+    op = fuzzy_ops.AggregAczelAlsinaDual(p=3)
+    op.p = 5
+    assert op.agg_op.p == 5 and repr(op) == f"AggregAczelAlsinaDual(p=5, stable={op.stable}, eps={op.eps})"
+    with pytest.raises(ValueError, match="at least 1"):
+        fuzzy_ops.AggregAczelAlsina(p=0.5)(torch.rand(3))
+
+
+def test_aczel_alsina_as_structural_quantifiers() -> None:
+    """G and F over a time axis, restricted by a guard, and the duality G φ = ¬F¬φ."""
+    from sltn import Interpretation, Signature, Type
+
+    sig = Signature("s")
+    sig.sort("S")
+    sig.dimension("T")
+    sig.structural_variable("t", "T")
+    sig.variable("x", "S", dims=["T"])
+    sig.predicate("P", ["S"])
+    sig.structural_relation("After", ["T", "T"])
+    interp = Interpretation(sig)
+    interp["S"] = Type("R1", shape=(1,))
+    v = torch.tensor([[0.9, 0.5, 0.8]])
+    interp["x"] = v.unsqueeze(-1)
+    interp["P"] = lambda a: a
+    interp["After"] = torch.triu(torch.ones(3, 3))
+    interp.logic["∀,T"] = fuzzy_ops.AggregAczelAlsina(p=2, stable=False)
+    interp.logic["∃,T"] = fuzzy_ops.AggregAczelAlsinaDual(p=2, stable=False)
+    g = interp("(forall t1 | After(t, t1): P(x[t1]))[t=1]").value.reshape(-1)
+    f = interp("(exists t1 | After(t, t1): P(x[t1]))[t=1]").value.reshape(-1)
+    not_f_not = interp("(not exists t1 | After(t, t1): not P(x[t1]))[t=1]").value.reshape(-1)
+    u = -torch.log(torch.tensor([0.5, 0.8]))
+    assert torch.allclose(g, torch.exp(-u.norm(p=2)).reshape(1))
+    e = -torch.log(torch.tensor([0.5, 0.2]))
+    assert torch.allclose(f, (1 - torch.exp(-e.norm(p=2))).reshape(1))
+    assert torch.allclose(g, not_f_not)
+
+
+def test_aggregprod_and_aggregprobsum_are_aczel_alsina_with_p_fixed_to_one() -> None:
+    prod, probsum = fuzzy_ops.AggregProd(), fuzzy_ops.AggregProbSum()
+    assert isinstance(prod, fuzzy_ops.AggregAczelAlsina)
+    assert isinstance(probsum, fuzzy_ops.AggregAczelAlsinaDual)
+    assert prod.p == probsum.p == 1
+    for op in (prod, probsum):
+        with pytest.raises(AttributeError, match="p = 1"):
+            op.p = 2
+    xs = torch.tensor([0.2, 0.9, 0.6])
+    assert prod(xs).item() == pytest.approx(xs.prod().item(), rel=1e-5)
+    assert probsum(xs).item() == pytest.approx(1 - (1 - xs).prod().item(), rel=1e-5)
+    assert repr(prod) == "AggregProd(stable=True, eps=1e-06)"

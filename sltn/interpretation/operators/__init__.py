@@ -15,17 +15,23 @@ Connectives:
                            equivalence: Equiv, EquivSimilarity
 
 Aggregation:
-  - :mod:`.aggregator`   — AggregMin, AggregMax, AggregGeometricMean, AggregPMean, AggregPMeanError, AggregDual
+  - :mod:`.aggregator`   — AggregMin, AggregMax, AggregGeometricMean, AggregPMean, AggregPMeanError,
+                           AggregProd, AggregProbSum, AggregAczelAlsina, AggregAczelAlsinaDual,
+                           AggregDual
 """
 from __future__ import annotations
 
 from .aggregator import (
+    AggregAczelAlsina,
+    AggregAczelAlsinaDual,
     AggregDual,
     AggregGeometricMean,
     AggregMax,
     AggregMin,
     AggregPMean,
     AggregPMeanError,
+    AggregProbSum,
+    AggregProd,
 )
 from .base import (
     AggregationOperator,
@@ -67,12 +73,16 @@ __all__ = [
     "DEFAULT_CLASSICAL_THRESHOLD",
     "DEFAULT_EPS",
     "DEFAULT_STABLE",
+    "AggregAczelAlsina",
+    "AggregAczelAlsinaDual",
     "AggregDual",
     "AggregGeometricMean",
     "AggregMax",
     "AggregMin",
     "AggregPMean",
     "AggregPMeanError",
+    "AggregProbSum",
+    "AggregProd",
     "AggregationOperator",
     "AndCos",
     "AndLuk",
