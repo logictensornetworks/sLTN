@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 
 from .base import BinaryConnectiveOperator, UnaryConnectiveOperator, fuzzy_operator
-from .conjunction import AndLuk, AndMin, AndProd
+from .conjunction import AndAczelAlsina, AndLuk, AndMin, AndProd
 from .negation import NotStandard
 from .utils import DEFAULT_EPS, DEFAULT_STABLE
 
@@ -64,6 +64,30 @@ class OrProbSum(OrDual):
 
     def __repr__(self) -> str:
         return f"OrProbSum(stable={self.stable}, eps={self.eps})"
+
+
+class OrAczelAlsina(OrDual):
+    """
+    Aczél–Alsina fuzzy disjunction, the dual of :class:`AndAczelAlsina`:
+    ``1 - exp(-((-log(1 - x)) ** p + (-log(1 - y)) ** p) ** (1 / p))``. ``p = 1`` is the
+    probabilistic sum and ``p → ∞`` the maximum.
+    """
+    __slots__ = ()
+
+    def __init__(self, p=2, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
+        super().__init__(and_op=AndAczelAlsina(p=p, stable=stable, eps=eps), neg_op=NotStandard())
+
+    @property
+    def p(self):
+        """``p`` of the conjunction, where it is stored; assigning it sets it there."""
+        return self.and_op.p
+
+    @p.setter
+    def p(self, value):
+        self.and_op.p = value
+
+    def __repr__(self) -> str:
+        return f"OrAczelAlsina(p={self.p}, stable={self.stable}, eps={self.eps})"
 
 
 class OrLuk(OrDual):

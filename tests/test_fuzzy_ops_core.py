@@ -686,3 +686,31 @@ def test_aggregprod_and_aggregprobsum_are_aczel_alsina_with_p_fixed_to_one() -> 
     assert prod(xs).item() == pytest.approx(xs.prod().item(), rel=1e-5)
     assert probsum(xs).item() == pytest.approx(1 - (1 - xs).prod().item(), rel=1e-5)
     assert repr(prod) == "AggregProd(stable=True, eps=1e-06)"
+
+
+def test_aczel_alsina_connectives_are_the_aggregators_on_two_arguments() -> None:
+    x, y = torch.tensor([0.2, 0.9, 0.6, 1.0, 0.0]), torch.tensor([0.7, 0.3, 0.6, 0.4, 0.8])
+    for p in (1, 2, 5):
+        both = torch.stack([x, y])
+        assert torch.allclose(fuzzy_ops.AndAczelAlsina(p=p)(x, y), fuzzy_ops.AggregAczelAlsina(p=p)(both, dim=0))
+        assert torch.allclose(fuzzy_ops.OrAczelAlsina(p=p)(x, y), fuzzy_ops.AggregAczelAlsinaDual(p=p)(both, dim=0))
+    # p = 1 is the product and the probabilistic sum, a large p the minimum and the maximum
+    assert torch.allclose(fuzzy_ops.AndAczelAlsina(p=1)(x, y), fuzzy_ops.AndProd()(x, y), atol=1e-5)
+    assert torch.allclose(fuzzy_ops.OrAczelAlsina(p=1)(x, y), fuzzy_ops.OrProbSum()(x, y), atol=1e-5)
+    assert torch.allclose(fuzzy_ops.AndAczelAlsina(p=float("inf"))(x, y), torch.minimum(x, y), atol=1e-5)
+    # classical on crisp values, and broadcast like the other connectives
+    a, b = torch.tensor([0.0, 0.0, 1.0, 1.0]), torch.tensor([0.0, 1.0, 0.0, 1.0])
+    assert torch.allclose(fuzzy_ops.AndAczelAlsina(stable=False)(a, b), torch.tensor([0.0, 0.0, 0.0, 1.0]), atol=1e-30)
+    assert fuzzy_ops.OrAczelAlsina(stable=False)(a, b).tolist() == [0.0, 1.0, 1.0, 1.0]
+    assert fuzzy_ops.AndAczelAlsina()(torch.rand(3, 1), torch.rand(1, 4)).shape == (3, 4)
+    op = fuzzy_ops.OrAczelAlsina(p=3)
+    op.p = 4
+    assert op.and_op.p == 4 and repr(op) == "OrAczelAlsina(p=4, stable=True, eps=1e-06)"
+
+
+def test_a_logic_derives_aczel_alsina_disjunction_and_implication_from_its_conjunction() -> None:
+    from sltn.interpretation import Logic
+    logic = Logic(And=fuzzy_ops.AndAczelAlsina(p=2), Not=fuzzy_ops.NotStandard()).with_defaults()
+    x, y = torch.tensor([0.3, 0.8]), torch.tensor([0.6, 0.1])
+    assert torch.allclose(logic.Or(x, y), fuzzy_ops.OrAczelAlsina(p=2)(x, y))
+    assert torch.allclose(logic.Implies(x, y), fuzzy_ops.OrAczelAlsina(p=2)(1 - x, y))

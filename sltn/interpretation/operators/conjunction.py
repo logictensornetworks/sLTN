@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import torch
 
+from .aggregator import AggregAczelAlsina
 from .base import BinaryConnectiveOperator, fuzzy_operator
 from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0, pi_1
 
@@ -30,6 +31,25 @@ class AndProd(BinaryConnectiveOperator):
             x, y = pi_0(x, self.eps), pi_0(y, self.eps)
 
         return torch.mul(x, y)
+
+
+@fuzzy_operator
+class AndAczelAlsina(BinaryConnectiveOperator):
+    """Aczél–Alsina fuzzy conjunction, ``exp(-((-log x) ** p + (-log y) ** p) ** (1 / p))``:
+    :class:`AggregAczelAlsina` on two arguments. ``p = 1`` is the product (:class:`AndProd`)
+    and ``p → ∞`` the minimum (:class:`AndMin`).
+
+    :param p: at least 1; a larger ``p`` gives more of the gradient to the smaller argument.
+    :param stable: if True, maps inputs to [eps, 1] with pi_0, so the gradient stays finite at 0.
+    """
+    p: float = 2
+    stable: bool = DEFAULT_STABLE
+    eps: float = DEFAULT_EPS
+
+    def __call__(self, x, y, p=None, stable=None) -> torch.Tensor:
+        aggregate = AggregAczelAlsina(p=self.p if p is None else p,
+                                      stable=self.stable if stable is None else stable, eps=self.eps)
+        return aggregate(torch.stack(torch.broadcast_tensors(x, y)), dim=0)
 
 
 @fuzzy_operator
