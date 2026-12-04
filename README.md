@@ -143,7 +143,7 @@ interp["next"]   = torch.diag(torch.ones(T_len - 1), diagonal=1)
 satisfaction = interp(phi)                                  # the denotation: an sltn.Tensor of shape (1,)
 ```
 
-Structural quantifiers over `T` use the current first-order `Forall` and `Exists`, unless operators are set for the dimension, e.g. `interp.logic["forall,T"] = ...`.
+Structural quantifiers have their own default operators, separate from those of the quantifiers over variables. Operators can be set per dimension, e.g. `interp.logic["forall,T"] = ...`, or per variable, e.g. `interp.logic["exists,k"] = ...` (Tutorials 3 and 5).
 
 ---
 

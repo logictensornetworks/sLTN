@@ -9,7 +9,7 @@ def fuzzy_operator(cls: type) -> type:
 
     The fields are also its only attributes (slots), so assigning any other one, a
     misspelt setting or a setting the operator does not have, raises ``AttributeError``.
-    Operators compare by identity, as before.
+    Operators compare by identity.
     """
     return dataclass(cls, slots=True, eq=False)
 
