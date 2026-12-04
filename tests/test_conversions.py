@@ -118,4 +118,5 @@ def test_structural_relation_as_argument():
     interp["next"] = torch.diag(torch.ones(2), 1)
     interp["Calm"] = lambda v, m: m
     value = interp("forall w: forall t, t1: Calm(w[t], next(t, t1))").value
-    assert torch.allclose(value, interp("forall t, t1: next(t, t1)").value)
+    # Both are 0 up to the stable shifts of the quantifiers over w and over t, t1.
+    assert torch.allclose(value, interp("forall t, t1: next(t, t1)").value, atol=1e-5)

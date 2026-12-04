@@ -59,8 +59,32 @@ from sltn.interpretation.grounding import (
     _variable_denotation,
 )
 from sltn.interpretation.logic import Logic
+from sltn.interpretation.operators.aggregator import AggregMax
 from sltn.parse.resolve import unsorted_structural_variable_error
 from sltn.signature import FunctionSymbol, PredicateSymbol, Signature, Symbol
+
+# Whether a guard keeps any instance along an axis, for nested quantifiers.
+_ANY = AggregMax()
+
+
+def _aggregate(quantifier: str, formula: Tensor, axes_ops: list[tuple[str, Any]], guard: Tensor | None) -> Tensor:
+    """Aggregate *formula* over each axis of *axes_ops* with its operator.
+
+    With one operator for all the axes, they are aggregated together. Otherwise the
+    quantifier is evaluated as nested quantifiers, the last axis innermost: the guard
+    weighs the innermost aggregation, and an outer instance is left out when the guard
+    leaves out all its inner instances.
+    """
+    axes = [axis for axis, _ in axes_ops]
+    first = axes_ops[0][1] if axes_ops else None
+    if all(op is first for _, op in axes_ops):
+        return apply_quantifier(first, formula, axes, mask=guard, quantifier=quantifier)
+    for axis, op in reversed(axes_ops):
+        formula = apply_quantifier(op, formula, [axis], mask=guard, quantifier=quantifier)
+        if guard is not None:
+            guard = apply_quantifier(_ANY, guard, [axis], quantifier="exists")
+    return formula
+
 
 # An identifier of the repr of a node, with the primes of an alias (t', t'').
 _NAME_TOKEN = re.compile(r"[^\W\d]\w*'*")
@@ -574,13 +598,32 @@ class Interpretation(torch.nn.Module):
         formula_result = self._eval(node.formula, assignment)
         guard_result   = self._eval_guard(node.guard, assignment) if node.guard else None
 
-        if struct_var_names:
-            agg_op = self.logic.struct_op(quantifier, struct_var_names[0])
-            axes = struct_var_names
-        else:
-            agg_op = self.logic.Forall if quantifier == "forall" else self.logic.Exists
-            axes = list(dict.fromkeys(assignment.get(v, v) for v in grounded))
-        return apply_quantifier(agg_op, formula_result, axes, mask=guard_result, quantifier=quantifier)
+        axes_ops = self._quantifier_axes(node, struct_var_names or grounded, assignment)
+        return _aggregate(quantifier, formula_result, axes_ops, guard_result)
+
+    def _quantifier_axes(self, node: Any, names: list[str], assignment: Assignment) -> list[tuple[str, Any]]:
+        """The axes that the quantifier *node* aggregates over its variables *names*, each with
+        its operator (:meth:`Logic.quantifier_op`), in the order of the variables.
+
+        The variables of a diagonal group share one axis, so the operators set for them must
+        agree; a variable without an entry takes the operator of the others.
+        """
+        quantifier = node.quantifier
+        chosen: dict[str, tuple[str | None, Any]] = {}     # axis -> (variable whose entry it is, operator)
+        for v in names:
+            axis = assignment.get(v, v)
+            entry = self.logic.quantifier_entry(quantifier, v)
+            if entry is None:
+                chosen.setdefault(axis, (None, self.logic.quantifier_op(quantifier, v)))
+                continue
+            owner, op = chosen.get(axis, (None, None))
+            if owner is not None and op is not entry:
+                raise ValueError(
+                    f"The variables {owner!r} and {v!r} share one axis in the diagonal "
+                    f"quantifier of {node!r}, but have different '{quantifier}' operators."
+                )
+            chosen[axis] = (v, entry)
+        return [(axis, op) for axis, (_, op) in chosen.items()]
 
     def forward(self, target: Any) -> Tensor | list[Tensor] | Any:
         """Evaluate *target* under this interpretation (called as ``interp(target)``).

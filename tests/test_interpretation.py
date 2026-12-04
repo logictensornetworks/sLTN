@@ -189,8 +189,8 @@ def test_logic_struct_keys_without_signature():
     logic["∀, t"] = op
     assert logic["forall,t"] is op
     assert logic.StructAgg == {"t": {"forall": op}}
-    with pytest.raises(KeyError, match="exists"):
-        logic["∃,t"]
+    # Without an entry, the default of the dimension: Aczél–Alsina, p = 2 without a signature.
+    assert isinstance(logic["∃,t"], fuzzy_ops.AggregAczelAlsinaDual) and logic["∃,t"].p == 2
     with pytest.raises(KeyError, match="Unknown quantifier"):
         logic["some,t"]
     with pytest.raises(KeyError, match="Unknown logic operator"):
@@ -479,7 +479,7 @@ def test_logic_reused_across_interpretations_does_not_share_struct_agg():
     assert isinstance(L.StructAgg["T"]["forall"], fuzzy_ops.AggregPMeanError)
     # an operator changed on one interpretation does not affect the other or L
     i1.logic["exists,T"] = fuzzy_ops.AggregMax()
-    assert isinstance(i2.logic["exists,T"], fuzzy_ops.AggregPMean)
+    assert isinstance(i2.logic["exists,T"], fuzzy_ops.AggregAczelAlsinaDual)
     assert "exists" not in L.StructAgg["T"]
 
 

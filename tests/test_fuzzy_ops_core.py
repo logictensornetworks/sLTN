@@ -407,14 +407,17 @@ def test_p_can_be_annealed_on_every_aggregator_of_a_logic():
     # Annealing p during training, as in LTN: the read-only p of the duals made
     # 'logic["∀"].p = 6' raise, while 'logic["∃"].p = 6' worked.
     from sltn import Interpretation, Signature
-    logic = Interpretation(Signature()).logic
+    from sltn.interpretation import Logic
+    logic = Interpretation(Signature(), logic=Logic(Forall=fuzzy_ops.AggregPMeanError(),
+                                                    Exists=fuzzy_ops.AggregPMean())).logic
     xs = torch.tensor([0.2, 0.9, 0.6])
     for p in (1, 6):
         for key in ("∀", "∃", "SatAgg"):
             logic[key].p = p
         assert logic["∀"](xs).item() == pytest.approx(fuzzy_ops.AggregPMeanError(p=p)(xs).item())
         assert logic["∃"](xs).item() == pytest.approx(fuzzy_ops.AggregPMean(p=p)(xs).item())
-        assert logic["SatAgg"].agg_op.p == p
+        assert logic["SatAgg"].p == p
+        assert logic["SatAgg"](xs).item() == pytest.approx(fuzzy_ops.AggregPMeanError(p=p)(xs).item())
 
 
 @pytest.mark.parametrize("p", [-1, 0.5, 2])

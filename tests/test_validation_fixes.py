@@ -1,14 +1,19 @@
 """Tests for signature validation, axis-name checks, quantifiers, and Interpretation groundings."""
 import re
 
-import sltn
 import pytest
 import torch
 
-from sltn import Signature, Interpretation, Real
+import sltn
+from sltn import Interpretation, Real, Signature
 from sltn.interpretation import Logic
-from sltn.interpretation.operators import AggregMax, AggregMin, AggregPMean, AggregPMeanError
-
+from sltn.interpretation.operators import (
+    AggregAczelAlsinaDual,
+    AggregMax,
+    AggregMin,
+    AggregPMean,
+    AggregPMeanError,
+)
 
 # ---------------------------------------------------------------------------
 # Signature (redeclaration, foreign sorts, names, structural variables, definitions)
@@ -184,12 +189,45 @@ def test_structural_relation_accepts_tensors_and_parameters(tsig):
     assert i("next(t, t1)").value.shape == (5, 5, 1)
 
 
-def test_structural_default_follows_current_forall_exists(tsig):
+def test_structural_default_is_pmean_error_and_aczel_alsina_and_ignores_forall_exists(tsig):
     i = Interpretation(tsig)
     i.logic["forall"] = AggregMin()
-    assert i.logic["forall,T"] is i.logic.Forall
-    assert i.logic["exists,t"] is i.logic.Exists
+    forall, exists = i.logic["forall,T"], i.logic["exists,t"]
+    assert isinstance(forall, AggregPMeanError) and isinstance(exists, AggregAczelAlsinaDual)
+    assert forall.p == exists.p == 2                     # T has no labels
     assert i.logic.StructAgg is None
+    # Built once per dimension, so a setting assigned to it is kept.
+    assert i.logic["forall,t"] is forall
+    i.logic["exists,T"].p = 5
+    assert i.logic["exists,t"].p == 5
+
+
+@pytest.mark.parametrize("n, p", [(1, 1.0), (2, 1.0), (20, 2.995732273553991), (1000, 6.907755278982137)])
+def test_structural_default_p_of_exists_is_log_of_the_number_of_labels(n, p):
+    sig = Signature("labelled")
+    sig.dimension("T", labels=list(range(n)))
+    sig.structural_variable("t", "T")
+    i = Interpretation(sig)
+    assert i.logic["exists,T"].p == pytest.approx(p)
+    assert i.logic["forall,t"].p == 2                    # the p-mean error keeps p = 2
+
+
+def test_variable_defaults_are_those_of_ltn(tsig):
+    i = Interpretation(tsig)
+    assert isinstance(i.logic.Forall, AggregPMeanError) and i.logic.Forall.p == 2
+    assert isinstance(i.logic.Exists, AggregPMean) and i.logic.Exists.p == 2
+
+
+def test_satagg_default_is_pmean_error_with_p_2(tsig):
+    i = Interpretation(tsig)
+    assert isinstance(i.logic.SatAgg, AggregPMeanError) and i.logic.SatAgg.p == 2
+
+
+def test_struct_forall_exists_apply_to_every_dimension_without_override(tsig):
+    i = Interpretation(tsig, logic=Logic(StructForall=AggregMin(), StructExists=AggregMax(),
+                                         StructAgg={"T": {"exists": AggregPMean(p=4)}}))
+    assert isinstance(i.logic["forall,T"], AggregMin)
+    assert isinstance(i.logic["exists,T"], AggregPMean)   # the override of T wins
 
 
 def test_structural_override_wins_over_default(tsig):
@@ -198,7 +236,7 @@ def test_structural_override_wins_over_default(tsig):
     i.logic["forall,t"] = override
     i.logic["forall"] = AggregMin()
     assert i.logic["forall,T"] is override
-    assert i.logic["exists,T"] is i.logic.Exists
+    assert isinstance(i.logic["exists,T"], AggregAczelAlsinaDual)
 
 
 def test_dimension_declared_after_interpretation_uses_default(tsig):
@@ -206,7 +244,7 @@ def test_dimension_declared_after_interpretation_uses_default(tsig):
     U = tsig.dimension("U")
     tsig.structural_variable("u", U)
     i.logic["exists"] = AggregMax()
-    assert i.logic["exists,u"] is i.logic.Exists
+    assert isinstance(i.logic["exists,u"], AggregAczelAlsinaDual)
 
 
 def test_structural_op_rejects_undeclared_axis(tsig):
@@ -215,10 +253,10 @@ def test_structural_op_rejects_undeclared_axis(tsig):
 
 
 def test_with_updates_accepts_logic_and_classical_struct_quantifiers(tsig):
-    # Without overrides, structural quantifiers use the first-order Forall/Exists.
+    # Without overrides, structural quantifiers use the defaults of their dimension.
     fresh = Interpretation(tsig)
     assert isinstance(fresh.logic["forall,T"], AggregPMeanError)
-    assert isinstance(fresh.logic["exists,T"], AggregPMean)
+    assert isinstance(fresh.logic["exists,T"], AggregAczelAlsinaDual)
 
     i = _interp(tsig)
     i["C"] = lambda z: torch.full((z.shape[0], 1), 0.7)
