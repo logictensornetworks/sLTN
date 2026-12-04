@@ -410,6 +410,14 @@ class Signature:
         sv = self._structural_variables.get(name) or self._structural_variables.get(base_name_of(name))
         return sv.dimension if sv is not None else None
 
+    def is_variable(self, name: str) -> bool:
+        """Whether *name* is a declared variable or a registered alias of one."""
+        return name in self._variables or name in self._variables_aliases
+
+    def is_structural_variable(self, name: str) -> bool:
+        """Whether *name* is a declared structural variable or a registered alias of one."""
+        return name in self._structural_variables or name in self._structural_variables_aliases
+
     def is_dimension_name(self, name: str) -> bool:
         """Whether *name* is a dimension or looks like an alias of one (``T1``)."""
         return name in self._dimensions or base_name_of(name) in self._dimensions

@@ -13,6 +13,7 @@ __all__ = [
 ]
 
 import copy
+import re
 from typing import Any
 
 import torch
@@ -60,6 +61,9 @@ from sltn.interpretation.grounding import (
 from sltn.interpretation.logic import Logic
 from sltn.parse.resolve import unsorted_structural_variable_error
 from sltn.signature import FunctionSymbol, PredicateSymbol, Signature, Symbol
+
+# An identifier of the repr of a node, with the primes of an alias (t', t'').
+_NAME_TOKEN = re.compile(r"[^\W\d]\w*'*")
 
 # Axis names of variables fixed by enclosing diagonal quantifiers: inside 'forall (x, y)',
 # x and y share the axis '(x,y)'. A variable that is not in the assignment keeps its own axis.
@@ -379,22 +383,34 @@ class Interpretation(torch.nn.Module):
     def _eval(self, node: Any, asgn: Assignment) -> Tensor:
         """Evaluate *node* (Term or Formula) under this interpretation.
 
-        Results are cached (keyed on node repr, assignment and guard mode) when
-        ``self._eval_cache`` is set by :meth:`forward`, and Type constraints are
-        checked as set by :attr:`validate_type_constraint`.
+        Results are cached (keyed on node repr up to the names of its axes, and guard
+        mode) when ``self._eval_cache`` is set by :meth:`forward`, and Type constraints
+        are checked as set by :attr:`validate_type_constraint`.
         """
         cache = self._eval_cache
         if cache is not None:
-            node_repr = node.__dict__.get('_cache_repr')
-            if node_repr is None:
-                node_repr = node.__dict__['_cache_repr'] = repr(node)
+            canonical = node.__dict__.get('_cache_canonical')
+            if canonical is None or canonical[0] is not self.signature:
+                canonical = node.__dict__['_cache_canonical'] = (self.signature, *self._canonical_repr(node))
+            _, node_repr, structural, variables = canonical
             in_guard = self._in_guard and _depends_on_guard(node)
             # Nodes of the same type with equal reprs share one result, so a node's repr
             # must show everything that affects its denotation (annotations, selections,
             # output axes). The type separates e.g. g(x) as a formula from g(x) as a term.
-            key = (type(node), node_repr, frozenset(asgn.items()), in_guard)
-            if key in cache:
-                return cache[key]
+            # Two occurrences share one result up to the names of their axes: the structural
+            # variables (digit(x[n, t]) and digit(x[n1, t])), and the axes that the assignment
+            # gives to the variables (x under 'forall x' and under 'forall (x, y)'). Only which
+            # variables share an axis is part of the key. A grounding is then applied once per
+            # call, and a stochastic one (dropout) gives one value to all the occurrences.
+            axes = tuple(asgn.get(v, v) for v in variables)
+            shared = tuple(axes.index(a) for a in axes)
+            names = structural + axes
+            key = (type(node), node_repr, shared, in_guard)
+            hit = cache.get(key)
+            if hit is not None:
+                out, cached_names = hit
+                renames = {a: b for a, b in zip(cached_names, names, strict=True) if a != b}
+                return out.rename_axes(renames) if renames else out
         out = self._eval_node(node, asgn)
         mode = self._validate_type_constraint
         if mode == "all" or (mode == "groundings" and isinstance(node, _GROUNDING_NODES)):
@@ -403,8 +419,36 @@ class Interpretation(torch.nn.Module):
             except ValueError as exc:
                 raise ValueError(f"{exc} Value of {node!r}.") from None
         if cache is not None:
-            cache[key] = out
+            cache[key] = (out, names)
         return out
+
+    def _canonical_repr(self, node: Any) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+        """The repr of *node* with each structural variable replaced by its rank of first
+        occurrence, these variables in that order, and the variables of *node*.
+
+        Two nodes with the same canonical repr differ by a one-to-one renaming of their
+        structural variables, free or bound, so the value of one is the value of the other
+        with its axes renamed. A name that is not a registered structural variable is kept,
+        which can only make two equivalent nodes miss each other.
+        """
+        structural: list[str] = []
+        variables: list[str] = []
+        rank: dict[str, int] = {}
+
+        def replace(match: re.Match) -> str:
+            token = match.group(0)
+            if self.signature.is_variable(token):
+                if token not in variables:
+                    variables.append(token)
+                return token
+            if not self.signature.is_structural_variable(token):
+                return token
+            if token not in rank:
+                rank[token] = len(structural)
+                structural.append(token)
+            return f"\x00{rank[token]}"
+
+        return _NAME_TOKEN.sub(replace, repr(node)), tuple(structural), tuple(variables)
 
     def _variable(self, name: str) -> Tensor:
         """``_variable_value``, grounded once per call so cached sub-formulas are shared."""
