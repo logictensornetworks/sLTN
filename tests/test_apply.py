@@ -8,10 +8,10 @@ low-level fixtures below include one explicitly.
 import pytest
 import torch
 
-from sltn import Signature, Interpretation, Type
-from sltn.interpretation.core import Axis, Tensor, Bool
-from sltn.interpretation.apply import apply_sat_agg, apply_quantifier
 import sltn.interpretation.operators as fuzzy_ops
+from sltn import Interpretation, Signature, Type
+from sltn.interpretation.apply import apply_quantifier, apply_sat_agg
+from sltn.interpretation.core import Axis, Bool, Tensor
 
 
 def _bool_tensor(values: list[float] | list[bool], var_name: str = "x") -> Tensor:

@@ -3,9 +3,9 @@ alias-aware free structural variables, repeated dimensions, domain-axis names,
 and structural axis-naming rules."""
 import pytest
 import torch
-import torch.nn as nn
+from torch import nn
 
-from sltn import Signature, Interpretation, Type
+from sltn import Interpretation, Signature, Type
 from sltn.interpretation.core.axis import Axis
 from sltn.interpretation.core.tensor import Tensor
 from sltn.interpretation.operators import AggregPMean

@@ -1,11 +1,11 @@
 """Tests for Interpretation: grounding, evaluation, logic, copy, device."""
 import pytest
 import torch
-import torch.nn as nn
-from sltn import Signature, Interpretation, Tensor, Type, Real, Bool
-from sltn.interpretation import Logic
-import sltn.interpretation.operators as fuzzy_ops
+from torch import nn
 
+import sltn.interpretation.operators as fuzzy_ops
+from sltn import Bool, Interpretation, Real, Signature, Tensor, Type
+from sltn.interpretation import Logic
 
 # ---------------------------------------------------------------------------
 # Fixtures

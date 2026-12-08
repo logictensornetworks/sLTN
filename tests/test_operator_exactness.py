@@ -2,7 +2,14 @@
 
 import pytest
 import torch
-from sltn.interpretation.operators import ImpliesGodel, ImpliesGoguen, AndLuk, OrLuk, ImpliesLuk
+
+from sltn.interpretation.operators import (
+    AndLuk,
+    ImpliesGodel,
+    ImpliesGoguen,
+    ImpliesLuk,
+    OrLuk,
+)
 
 # ---------------------------------------------------------------------------
 # Operators carry no smoothing options
@@ -47,7 +54,7 @@ def test_stable_lukasiewicz_gradient_is_finite():
 
 def test_stable_lukasiewicz_operators_stay_in_unit_interval():
     """Stable Łukasiewicz operators remain strictly within [0, 1] across the unit grid."""
-    from sltn.interpretation.operators import AndLuk, OrLuk, ImpliesLuk
+    from sltn.interpretation.operators import AndLuk, ImpliesLuk, OrLuk
     v = torch.tensor([0.0, 0.25, 0.5, 0.75, 1.0])
     x, y = torch.meshgrid(v, v, indexing="ij")
     for op in (AndLuk(stable=True), OrLuk(stable=True), ImpliesLuk(stable=True)):
@@ -61,9 +68,9 @@ def test_stable_lukasiewicz_operators_stay_in_unit_interval():
 
 def test_stable_lukasiewicz_and_in_a_formula_with_crisp_values():
     """Crisp {0, 1} predicate values evaluated under stable Łukasiewicz satisfy Bool constraints."""
-    from sltn import Signature, Interpretation, Type
+    from sltn import Interpretation, Signature, Type
     from sltn.interpretation import Logic
-    from sltn.interpretation.operators import AndLuk, OrLuk, ImpliesLuk
+    from sltn.interpretation.operators import AndLuk, ImpliesLuk, OrLuk
     sig = Signature("luk")
     sig.sort("S"); sig.variable("x", "S")
     sig.predicate("A", ["S"]); sig.predicate("B", ["S"])

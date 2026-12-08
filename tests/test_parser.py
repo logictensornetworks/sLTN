@@ -4,7 +4,7 @@ import warnings
 import pytest
 
 from sltn import Signature
-from sltn.fol.formula import AtomicFormula, Forall, Implies, TermFormula
+from sltn.fol.formula import AtomicFormula, Forall, Implies
 from sltn.fol.term import FunctionApplication
 from sltn.parse.tokenizer import tokenize
 
@@ -141,6 +141,7 @@ def test_empty_annotation_is_an_error(sig):
 @pytest.fixture(scope="module")
 def round_trip_interp():
     import torch
+
     import sltn
     torch.manual_seed(0)
     sig = sltn.Signature("round_trip")

@@ -1,15 +1,15 @@
 """Tests for kb_backward, kb_eval, and kb_describe."""
 import importlib.util
-import warnings
 import sys
+import warnings
 
 import pytest
 import torch
-import torch.nn as nn
-from sltn import Signature, Interpretation, Type, Logic
-from sltn.tools.optim import kb_backward, kb_eval, kb_describe
-import sltn.interpretation.operators as fuzzy_ops
+from torch import nn
 
+import sltn.interpretation.operators as fuzzy_ops
+from sltn import Interpretation, Logic, Signature, Type
+from sltn.tools.optim import kb_backward, kb_describe, kb_eval
 
 # ---------------------------------------------------------------------------
 # Fixtures

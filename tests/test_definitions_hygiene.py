@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from sltn import Signature, Interpretation, Real
+from sltn import Interpretation, Real, Signature
 
 
 def _names(phi) -> str:

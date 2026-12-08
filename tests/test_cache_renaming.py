@@ -2,7 +2,7 @@
 structural variables, such as digit(x[n, t]) and digit(x[n1, t])."""
 import pytest
 import torch
-import torch.nn as nn
+from torch import nn
 
 from sltn import Interpretation, Signature, Type
 

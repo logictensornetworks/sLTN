@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from sltn import Signature, Interpretation, Type
+from sltn import Interpretation, Signature, Type
 from sltn.tools.diagnostics import cache_benchmark
 
 

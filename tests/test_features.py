@@ -1,10 +1,11 @@
 """Tests for structural sLTN features."""
 import itertools
-import torch
-import pytest
-import sltn
-from sltn import Signature, Interpretation
 
+import pytest
+import torch
+
+import sltn
+from sltn import Interpretation, Signature
 
 # ---------------------------------------------------------------------------
 # Shared fixture — build signature and interpretation once per module

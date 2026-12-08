@@ -8,9 +8,9 @@ domain] before reshape so the grounding receives the correct layout.
 
 import pytest
 import torch
-import torch.nn as nn
+from torch import nn
 
-from sltn import Signature, Interpretation, Type
+from sltn import Interpretation, Signature, Type
 
 
 @pytest.fixture

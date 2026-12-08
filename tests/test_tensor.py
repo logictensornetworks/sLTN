@@ -1,7 +1,8 @@
 """Tests for sltn.Tensor: construction, alignment, diag, select, flatten."""
 import pytest
 import torch
-from sltn import Axis, Tensor, Type, Real, Bool, product_type
+
+from sltn import Axis, Bool, Real, Tensor, Type, product_type
 
 
 def _variable(name, value):
@@ -364,6 +365,7 @@ def test_type_is_hashable_and_equality_includes_the_name():
 def test_selection_out_of_range_names_the_axis():
     import pytest
     import torch
+
     from sltn.interpretation.core import Axis, Tensor
     t = Tensor(torch.zeros(2, 4, 1), [Axis("x", "variable"), Axis("d", "structural"), Axis("bool", "domain")])
     assert t.select("d", -4).value.shape == (2, 1)

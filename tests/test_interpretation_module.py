@@ -1,9 +1,9 @@
 """Interpretation as an nn.Module: parameters, state_dict, devices, copies and multi-objective learning."""
 import pytest
 import torch
-import torch.nn as nn
+from torch import nn
 
-from sltn import Signature, Interpretation, Type, kb_backward
+from sltn import Interpretation, Signature, Type, kb_backward
 
 
 @pytest.fixture

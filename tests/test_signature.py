@@ -3,12 +3,25 @@ import re
 
 import pytest
 import torch
-from sltn import Signature, Interpretation, Real
-from sltn.signature import Sort, Dimension, VariableSymbol, PredicateSymbol, FunctionSymbol
-from sltn.fol.formula import AtomicFormula, Forall, And, Implies, FormulaAxisSelect, Or
-from sltn.fol.formula import TermFormula
-from sltn.fol.term import FunctionApplication
 
+from sltn import Interpretation, Real, Signature
+from sltn.fol.formula import (
+    And,
+    AtomicFormula,
+    Forall,
+    FormulaAxisSelect,
+    Implies,
+    Or,
+    TermFormula,
+)
+from sltn.fol.term import FunctionApplication
+from sltn.signature import (
+    Dimension,
+    FunctionSymbol,
+    PredicateSymbol,
+    Sort,
+    VariableSymbol,
+)
 
 # ---------------------------------------------------------------------------
 # Declaration

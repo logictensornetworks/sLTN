@@ -12,7 +12,7 @@ import pytest
 
 from sltn import Signature
 from sltn.fol.formula import AtomicFormula, _CallFormula
-from sltn.fol.term import TermAxisSelect, FunctionApplication
+from sltn.fol.term import FunctionApplication, TermAxisSelect
 from sltn.parse.parser import Vocabulary, parse_string
 
 # The raw parser, without a Signature, knowing only the infix predicate '=d'.

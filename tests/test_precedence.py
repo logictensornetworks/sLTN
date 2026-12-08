@@ -15,10 +15,15 @@ import pytest
 
 from sltn import Signature
 from sltn.fol.formula import (
-    And, Or, Implies, Equivalent, Not,
-    AtomicFormula, Forall, Exists,
+    And,
+    AtomicFormula,
+    Equivalent,
+    Exists,
+    Forall,
+    Implies,
+    Not,
+    Or,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixture
