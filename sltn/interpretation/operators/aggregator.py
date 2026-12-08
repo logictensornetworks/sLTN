@@ -20,12 +20,14 @@ def _check_k(k: int) -> int:
     return k
 
 
-def _extremum(xs, dim, keepdim, mask, k: int, largest: bool):
-    """The mean of the *k* largest (or smallest) values over *dim*: the max (min) for k = 1.
+def _kth(xs, dim, keepdim, mask, k: int, largest: bool):
+    """The *k*-th largest (or smallest) value over *dim*: the max (min) for k = 1.
 
-    The *k* values are taken over all the reduced dims jointly. A mask only decides
-    whether an entry takes part (weight above 0): soft weights are not used, and the
-    mask receives no gradient.
+    The value is taken over all the reduced dims jointly. A mask only decides whether
+    an entry takes part (weight above 0): soft weights are not used, and the mask
+    receives no gradient. With fewer than *k* entries taking part, the result is 0 for
+    the largest ("at least k hold" is false) and 1 for the smallest ("fewer than k
+    fail" is true).
     """
     k = _check_k(k)
 
@@ -37,30 +39,26 @@ def _extremum(xs, dim, keepdim, mask, k: int, largest: bool):
     dims = sorted(d % xs.ndim for d in dims)
     kept = [d for d in range(xs.ndim) if d not in dims]
 
-    # Flatten the reduced dims into one trailing dim, so that the k extreme
-    # values are taken over all of them jointly, not one dim at a time.
+    # Flatten the reduced dims into one trailing dim, so that the k-th value is taken
+    # over all of them jointly, not one dim at a time.
     def flatten(t):
         return t.permute(kept + dims).reshape(*[t.shape[d] for d in kept], -1)
 
-    flat = flatten(xs)
-    k    = min(k, flat.shape[-1])
-
-    if mask is None:
-        vals, _ = torch.topk(flat, k=k, dim=-1, largest=largest, sorted=False)
-        result  = torch.mean(vals, dim=-1)
-    else:
-        # Masked-out entries are filled with -inf / +inf so they are only
-        # selected when fewer than k entries are valid; the mean is then
-        # taken over the valid selected entries only.
+    if mask is not None:
         xs, w = _mask_weights(xs, mask)
-        flat, valid = flatten(xs), flatten(w > 0)
-        fill = float("-inf") if largest else float("inf")
-        vals, idx = torch.topk(torch.where(valid, flat, fill), k=k, dim=-1,
-                               largest=largest, sorted=False)
-        sel   = torch.gather(valid, -1, idx)
-        count = sel.sum(dim=-1)
-        total = torch.where(sel, vals, torch.zeros_like(vals)).sum(dim=-1)
-        result = total / count.clamp(min=1)
+    flat = flatten(xs)
+    too_few = 0.0 if largest else 1.0
+    if k > flat.shape[-1]:
+        result = flat.new_full(flat.shape[:-1], too_few)
+    else:
+        if mask is not None:
+            # Entries left out are filled with -inf / +inf, so that they come after every
+            # entry taking part; the count of the entries taking part decides the rest.
+            valid = flatten(w > 0)
+            flat = torch.where(valid, flat, float("-inf") if largest else float("inf"))
+        result = torch.topk(flat, k=k, dim=-1, largest=largest, sorted=True).values[..., -1]
+        if mask is not None:
+            result = torch.where(valid.sum(dim=-1) >= k, result, torch.full_like(result, too_few))
 
     if keepdim:
         for d in dims:
@@ -70,40 +68,61 @@ def _extremum(xs, dim, keepdim, mask, k: int, largest: bool):
 
 @fuzzy_operator
 class AggregMin(AggregationOperator):
-    """Min fuzzy aggregation: mean of the bottom-k values (default k=1 is true min).
+    """Min fuzzy aggregation, extended to the k-th smallest value: a ∀.
+
+    ``k = 1`` (default) is the minimum. For ``k > 1`` the result is the k-th smallest
+    value: on crisp values it is 1 if fewer than ``k`` arguments are 0, so it reads "all
+    but at most ``k - 1`` hold". It is the dual of :class:`AggregMax` with the same ``k``:
+    ``AggregMin(k)(x) = 1 - AggregMax(k)(1 - x)``. Only the k-th smallest argument
+    receives a gradient.
+
+    The value is taken over all the reduced dims jointly. A mask only decides whether an
+    entry takes part (weight above 0). With fewer than ``k`` entries taking part, the
+    result is 1.
 
     Parameters
     ----------
-    bottom_k : int
-        Number of smallest values to average, at least 1.  Default: 1 (true min).
+    k : int
+        Rank of the value returned, at least 1. Default: 1 (the minimum).
     """
-    bottom_k: int = 1
+    k: int = 1
 
     def __post_init__(self) -> None:
-        _check_k(self.bottom_k)
+        _check_k(self.k)
 
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, bottom_k=None):
-        k = self.bottom_k if bottom_k is None else bottom_k
-        return _extremum(xs, dim, keepdim, mask, k, largest=False)
+    def __call__(self, xs, dim=None, keepdim=False, mask=None, k=None):
+        return _kth(xs, dim, keepdim, mask, self.k if k is None else k, largest=False)
 
 
 @fuzzy_operator
 class AggregMax(AggregationOperator):
-    """Max fuzzy aggregation: mean of the top-k values (default k=1 is true max).
+    """Max fuzzy aggregation, extended to the k-th largest value: an ∃.
+
+    ``k = 1`` (default) is the maximum. For ``k > 1`` the result is the k-th largest
+    value: on crisp values it is 1 if at least ``k`` arguments are 1, so it reads "at
+    least ``k`` hold", the Gödel counting quantifier. It is the dual of
+    :class:`AggregMin` with the same ``k``. Only the k-th largest argument receives a
+    gradient.
+
+    "Exactly k" is ``AggregMax(k) ∧ ¬AggregMax(k + 1)``, which with the minimum for ∧ is
+    ``min(x_(k), 1 - x_(k+1))`` (:class:`CountGodel`).
+
+    The value is taken over all the reduced dims jointly. A mask only decides whether an
+    entry takes part (weight above 0). With fewer than ``k`` entries taking part, the
+    result is 0.
 
     Parameters
     ----------
-    top_k : int
-        Number of largest values to average, at least 1.  Default: 1 (true max).
+    k : int
+        Rank of the value returned, at least 1. Default: 1 (the maximum).
     """
-    top_k: int = 1
+    k: int = 1
 
     def __post_init__(self) -> None:
-        _check_k(self.top_k)
+        _check_k(self.k)
 
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, top_k=None):
-        k = self.top_k if top_k is None else top_k
-        return _extremum(xs, dim, keepdim, mask, k, largest=True)
+    def __call__(self, xs, dim=None, keepdim=False, mask=None, k=None):
+        return _kth(xs, dim, keepdim, mask, self.k if k is None else k, largest=True)
 
 
 @fuzzy_operator

@@ -249,11 +249,11 @@ def test_aggregmin_default_is_true_minimum() -> None:
     assert torch.allclose(op(x, dim=1), torch.tensor([0.2]))
 
 
-def test_aggregmin_bottom_k_averages_smallest() -> None:
-    op = fuzzy_ops.AggregMin(bottom_k=2)
+def test_aggregmin_k_is_the_kth_smallest() -> None:
+    op = fuzzy_ops.AggregMin(k=2)
     x = torch.tensor([0.9, 0.1, 0.5, 0.3])
 
-    assert torch.allclose(op(x, dim=0), torch.tensor((0.1 + 0.3) / 2))
+    assert torch.allclose(op(x, dim=0), torch.tensor(0.3))
 
 
 def test_aggregmax_default_is_true_maximum() -> None:
@@ -263,11 +263,11 @@ def test_aggregmax_default_is_true_maximum() -> None:
     assert torch.allclose(op(x, dim=1), torch.tensor([0.8]))
 
 
-def test_aggregmax_top_k_averages_largest() -> None:
-    op = fuzzy_ops.AggregMax(top_k=2)
+def test_aggregmax_k_is_the_kth_largest() -> None:
+    op = fuzzy_ops.AggregMax(k=2)
     x = torch.tensor([0.9, 0.1, 0.5, 0.3])
 
-    assert torch.allclose(op(x, dim=0), torch.tensor((0.9 + 0.5) / 2))
+    assert torch.allclose(op(x, dim=0), torch.tensor(0.5))
 
 
 def test_agreggeometricmean_matches_definition() -> None:
@@ -312,30 +312,60 @@ def test_masked_mean_is_exact_and_empty_guard_is_finite(op):
     assert torch.isfinite(op(xs, dim=0, mask=torch.zeros(5, dtype=torch.bool)))
 
 
-# AggregMin(bottom_k) / AggregMax(top_k) with k > 1
+# AggregMin(k) / AggregMax(k) with k > 1: the k-th smallest / largest value
 
-def test_extremum_k_larger_than_reduced_size_averages_everything():
+def test_kth_with_k_larger_than_the_reduced_size() -> None:
     x = torch.tensor([0.9, 0.2, 0.6])
-    assert torch.isclose(fuzzy_ops.AggregMin(bottom_k=5)(x, dim=0), x.mean())
+    assert fuzzy_ops.AggregMin(k=5)(x, dim=0).item() == 1.0     # fewer than 5 can fail
+    assert fuzzy_ops.AggregMax(k=5)(x, dim=0).item() == 0.0     # 5 cannot hold
 
 
-def test_extremum_ignores_masked_entries_when_fewer_than_k_are_valid():
+def test_kth_with_fewer_than_k_entries_taking_part() -> None:
     x = torch.tensor([0.9, 0.2, 0.6])
-    assert torch.isclose(fuzzy_ops.AggregMin(bottom_k=2)(x, dim=0, mask=torch.tensor([False, True, False])), torch.tensor(0.2))
-    # a valid 1.0 must not lose a tie against the masked-out entry
+    one = torch.tensor([False, True, False])
+    assert fuzzy_ops.AggregMin(k=2)(x, dim=0, mask=one).item() == 1.0
+    assert fuzzy_ops.AggregMax(k=2)(x, dim=0, mask=one).item() == 0.0
+    # a valid 1.0 must not lose a tie against the entry left out
     y = torch.tensor([0.2, 1.0, 0.5])
-    assert torch.isclose(fuzzy_ops.AggregMin(bottom_k=2)(y, dim=0, mask=torch.tensor([True, True, False])), torch.tensor(0.6))
+    assert fuzzy_ops.AggregMin(k=2)(y, dim=0, mask=torch.tensor([True, True, False])).item() == 1.0
+    assert fuzzy_ops.AggregMax(k=2)(y, dim=0, mask=torch.tensor([True, False, True])).item() == pytest.approx(0.2)
     empty = torch.zeros(3, dtype=torch.bool)
-    assert torch.isfinite(fuzzy_ops.AggregMin(bottom_k=2)(x, dim=0, mask=empty))
-    assert torch.isfinite(fuzzy_ops.AggregMax(top_k=2)(x, dim=0, mask=empty))
+    assert fuzzy_ops.AggregMin(k=2)(x, dim=0, mask=empty).item() == 1.0
+    assert fuzzy_ops.AggregMax(k=2)(x, dim=0, mask=empty).item() == 0.0
 
 
-def test_extremum_over_several_dims_takes_k_extremes_jointly():
+def test_kth_over_several_dims_is_taken_jointly() -> None:
     x = torch.tensor([[0.1, 0.9], [0.8, 0.2]])
-    assert torch.isclose(fuzzy_ops.AggregMin(bottom_k=2)(x, dim=[0, 1]), torch.tensor(0.15))
+    assert torch.isclose(fuzzy_ops.AggregMin(k=2)(x, dim=[0, 1]), torch.tensor(0.2))
+    assert torch.isclose(fuzzy_ops.AggregMax(k=2)(x, dim=[0, 1]), torch.tensor(0.8))
     X = torch.rand(4, 5, 6)
     assert torch.allclose(fuzzy_ops.AggregMin()(X, dim=[1, 2]), X.amin(dim=(1, 2)))
     assert fuzzy_ops.AggregMax()(X, dim=[1, 2], keepdim=True).shape == (4, 1, 1)
+    assert fuzzy_ops.AggregMax(k=3)(X, dim=[1, 2], keepdim=True).shape == (4, 1, 1)
+
+
+@pytest.mark.parametrize("k", [1, 2, 3, 4])
+def test_kth_is_the_goedel_counting_quantifier_on_crisp_values(k) -> None:
+    import itertools
+    x = torch.tensor(list(itertools.product([0.0, 1.0], repeat=4)))
+    ones = x.sum(1)
+    assert torch.equal(fuzzy_ops.AggregMax(k=k)(x, dim=1), (ones >= k).float())          # at least k hold
+    assert torch.equal(fuzzy_ops.AggregMin(k=k)(x, dim=1), ((4 - ones) < k).float())     # fewer than k fail
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_kth_min_and_max_are_dual_with_the_same_k(k) -> None:
+    x = torch.rand(5, 7)
+    mask = torch.rand(5, 7) > 0.3
+    for m in (None, mask):
+        assert torch.allclose(fuzzy_ops.AggregMin(k=k)(x, dim=1, mask=m),
+                              1 - fuzzy_ops.AggregMax(k=k)(1 - x, dim=1, mask=m))
+
+
+def test_kth_gives_the_gradient_to_the_kth_value_only() -> None:
+    x = torch.tensor([0.9, 0.1, 0.5, 0.3], requires_grad=True)
+    fuzzy_ops.AggregMax(k=2)(x, dim=0).backward()
+    assert x.grad.tolist() == [0.0, 0.0, 1.0, 0.0]
 
 
 # Weighted p-means
@@ -376,9 +406,9 @@ def test_aggregator_broadcasts_partial_mask(op) -> None:
 
 def test_aggregmin_aggregmax_reject_k_below_one() -> None:
     with pytest.raises(ValueError, match="at least 1"):
-        fuzzy_ops.AggregMin(bottom_k=0)
+        fuzzy_ops.AggregMin(k=0)
     with pytest.raises(ValueError, match="at least 1"):
-        fuzzy_ops.AggregMax()(torch.rand(3), dim=0, top_k=0)
+        fuzzy_ops.AggregMax()(torch.rand(3), dim=0, k=0)
 
 
 
@@ -431,7 +461,11 @@ def test_pmean_error_is_the_dual_of_pmean(p):
 
 def _every_operator():
     import inspect
-    from sltn.interpretation.operators.base import AggregationOperator, ConnectiveOperator
+
+    from sltn.interpretation.operators.base import (
+        AggregationOperator,
+        ConnectiveOperator,
+    )
     for name in fuzzy_ops.__all__:
         cls = getattr(fuzzy_ops, name)
         if inspect.isclass(cls) and not inspect.isabstract(cls) and issubclass(cls, (ConnectiveOperator, AggregationOperator)):
@@ -462,13 +496,11 @@ def test_setting_absent_from_the_component_of_a_dual_is_rejected():
         fuzzy_ops.OrMax().eps = 0.1           # AndMin has no eps
 
 
-@pytest.mark.parametrize("cls, name", [(fuzzy_ops.AggregMin, "bottom_k"), (fuzzy_ops.AggregMax, "top_k")])
-def test_k_of_min_and_max_takes_effect_when_assigned(cls, name):
-    # The value was copied into a second attribute at construction, so assigning it
-    # afterwards changed nothing.
+@pytest.mark.parametrize("cls", [fuzzy_ops.AggregMin, fuzzy_ops.AggregMax])
+def test_k_of_min_and_max_takes_effect_when_assigned(cls):
     xs = torch.tensor([0.1, 0.2, 0.3, 0.9])
     op = cls()
-    setattr(op, name, 3)
+    op.k = 3
     assert op(xs).item() == pytest.approx(cls(3)(xs).item())
     with pytest.raises(ValueError, match="at least 1"):
         cls(0)
