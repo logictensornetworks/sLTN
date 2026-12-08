@@ -20,11 +20,10 @@ import warnings
 from typing import Any
 
 from sltn.fol.formula import (
-    Exists,
-    Forall,
     FormulaAxisSelect,
     FormulaTerm,
     TermFormula,
+    _BoundFormula,
     _CallFormula,
     as_formula,
     as_term,
@@ -93,12 +92,12 @@ def _rewrite(node: Any, env: dict[str, str], params: dict[str, tuple[Any, list[s
             return TermAxisSelect(rw(node.base_term), node.index, name(node.axis))
         case FormulaAxisSelect():
             return FormulaAxisSelect(rw(node.base_formula), axis=name(node.axis), index=node.index)
-        case Forall() | Exists():
+        case _BoundFormula():
             new = choose(node)
             inner = {**env, **new}
             guard = rw(node.guard, inner) if node.guard is not None else None
-            return type(node)([[new[v] for v in g] for g in node._var_groups],
-                              rw(node.formula, inner), guard=guard)
+            return node._rebuild([[new[v] for v in g] for g in node._var_groups],
+                                 rw(node.formula, inner), guard=guard)
         case _:   # connectives, conversions and KBs carry no names of their own
             return _map_children(node, rw)
 

@@ -170,7 +170,7 @@ def _check_quantifier(node: Any, sig: Signature) -> None:
     structural = [v for v in node.var_names if v in sig.structural_variables]
     individual = [v for v in node.var_names if v not in sig.structural_variables]
     if structural and individual:
-        q = "forall" if node.quantifier == "forall" else "exists"
+        q = node.symbol if node.quantifier == "count" else node.quantifier
         raise ValueError(
             f"Quantifier mixes individual variable(s) {individual} and structural "
             f"variable(s) {structural}. Nest them instead, e.g. "

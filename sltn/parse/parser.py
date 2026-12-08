@@ -10,7 +10,8 @@ Parsing has two steps:
 Binding, loosest first:
 
   ==================  ======================  ===================================
-  quantifier prefix   ``∀ x | guard: body``   body parsed at the ``not`` level
+  quantifier prefix   ``∀ x | guard: body``   body parsed at the ``not`` level; also
+                      ``∃≥k``, ``∃≤k``, ``∃=k``, ``∃!``
   ``<->`` iff ↔ ⇔     non-associative         ``a <-> b <-> c`` is an error
   ``->`` implies → ⇒  right
   ``or`` ∨            right
@@ -31,8 +32,10 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from sltn.fol.formula import (
+    COUNT_RELATIONS,
     KB,
     And,
+    Count,
     Equivalent,
     Exists,
     Forall,
@@ -83,10 +86,11 @@ class _Op:
 
 @dataclass
 class _Quant:
-    kind: str        # "forall" or "exists"
+    kind: str        # "forall", "exists" or "count"
     groups: list[list[str]]
     guard: Any
     body: Any
+    count: tuple[str, int] | None = None   # (relation, k) of a counting quantifier
 
 
 @dataclass
@@ -160,7 +164,7 @@ class _Parser:
         if tok.kind == "not":
             self._next()
             return _Op("not", [self._expr(_NOT)])
-        if tok.kind in ("forall", "exists"):
+        if tok.kind in ("forall", "exists", "COUNT"):
             return self._quantifier()
         if tok.kind == "(":
             self._next()
@@ -181,7 +185,11 @@ class _Parser:
         raise self._error(f"Expected a formula or term, found {found}")
 
     def _quantifier(self) -> _Quant:
-        kind = self._next().kind
+        tok = self._next()
+        kind, count = tok.kind, None
+        if kind == "COUNT":
+            symbol, k = tok.text[0], int(tok.text[1:])
+            kind, count = "count", (_RELATION_OF_SYMBOL[symbol], k)
         groups = [self._var_group()]
         while self._at(","):
             self._next()
@@ -191,7 +199,7 @@ class _Parser:
             self._next()
             guard = self._expr(0)
         self._expect(":")
-        return _Quant(kind, groups, guard, self._expr(_NOT))
+        return _Quant(kind, groups, guard, self._expr(_NOT), count)
 
     def _var_group(self) -> list[str]:
         if not self._at("("):
@@ -242,6 +250,8 @@ class _Parser:
 
 # Classification: untyped tree -> Formula / Term AST
 
+_RELATION_OF_SYMBOL = {symbol: relation for relation, symbol in COUNT_RELATIONS.items()}
+
 _CONNECTIVES = {"and": And, "or": Or, "implies": Implies, "iff": Equivalent}
 
 
@@ -270,8 +280,11 @@ class _Classifier:
             case _Op() if n.op in _CONNECTIVES:
                 return _CONNECTIVES[n.op](self.formula(n.args[0]), self.formula(n.args[1]))
             case _Quant():
-                cls = Forall if n.kind == "forall" else Exists
                 guard = self.formula(n.guard) if n.guard is not None else None
+                if n.kind == "count":
+                    relation, k = n.count
+                    return Count(n.groups, self.formula(n.body), guard=guard, relation=relation, k=k)
+                cls = Forall if n.kind == "forall" else Exists
                 return cls(n.groups, self.formula(n.body), guard=guard)
             case _KB():
                 return KB([self.formula(i) for i in n.items], validate=False)

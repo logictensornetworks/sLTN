@@ -18,6 +18,8 @@ Aggregation:
   - :mod:`.aggregator`   — AggregMin, AggregMax, AggregGeometricMean, AggregPMean, AggregPMeanError,
                            AggregProd, AggregProbSum, AggregAczelAlsina, AggregAczelAlsinaDual,
                            AggregDual
+  - :mod:`.counting`     — counting quantifiers: CountGodel, CountProbabilistic, CountLukasiewicz
+                           (CountingSemantics)
 """
 from __future__ import annotations
 
@@ -46,6 +48,12 @@ from .conjunction import (
     AndMin,
     AndPMean,
     AndProd,
+)
+from .counting import (
+    CountGodel,
+    CountingSemantics,
+    CountLukasiewicz,
+    CountProbabilistic,
 )
 from .disjunction import (
     OrAczelAlsina,
@@ -94,6 +102,10 @@ __all__ = [
     "AndProd",
     "BinaryConnectiveOperator",
     "ConnectiveOperator",
+    "CountGodel",
+    "CountLukasiewicz",
+    "CountProbabilistic",
+    "CountingSemantics",
     "Equiv",
     "EquivSimilarity",
     "ImpliesDual",

@@ -274,7 +274,7 @@ def resolve_names(node: Formula | Term, sig: Signature) -> Formula | Term:
         case _BoundFormula():
             _check_bound_names(node, sig)
             guard = r(node.guard) if node.guard is not None else None
-            return type(node)(node._var_groups, r(node.formula), guard=guard)
+            return node._rebuild(node._var_groups, r(node.formula), guard=guard)
 
         case KB():
             return KB([r(c) for c in node.clauses], validate=False)

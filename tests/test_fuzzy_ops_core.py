@@ -368,6 +368,13 @@ def test_kth_gives_the_gradient_to_the_kth_value_only() -> None:
     assert x.grad.tolist() == [0.0, 0.0, 1.0, 0.0]
 
 
+def test_goedel_exactly_one_is_max_one_and_not_max_two() -> None:
+    x = torch.rand(6, 5, dtype=torch.float64)
+    max1, max2 = fuzzy_ops.AggregMax(k=1)(x, dim=1), fuzzy_ops.AggregMax(k=2)(x, dim=1)
+    goedel = fuzzy_ops.CountGodel().exactly(x, 1, dim=1)
+    assert torch.allclose(torch.minimum(max1, 1 - max2), goedel)
+
+
 # Weighted p-means
 
 def test_weighted_pmean_is_exact_with_tiny_weights():

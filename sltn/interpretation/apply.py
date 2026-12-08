@@ -79,6 +79,7 @@ def apply_quantifier(
     *,
     mask: Tensor | None = None,
     quantifier: Literal["forall", "exists"] = "forall",
+    neutral: float | None = None,
 ) -> Tensor:
     """Aggregate *formula* over *axis_names* using *agg_op*.
 
@@ -99,6 +100,9 @@ def apply_quantifier(
         ``"forall"`` or ``"exists"``.  Where there is nothing to aggregate
         (an empty axis, or a guard that is 0 everywhere), the result is the
         quantifier's neutral value: 1 for ∀, 0 for ∃, whatever *agg_op* is.
+    neutral:
+        The result where there is nothing to aggregate, in place of the neutral value of
+        *quantifier*; a counting quantifier gives its value for a count of 0.
     """
     weights = None
     if mask is not None:
@@ -115,7 +119,8 @@ def apply_quantifier(
         return formula
     formula = aligned
 
-    neutral = 1.0 if quantifier == "forall" else 0.0
+    if neutral is None:
+        neutral = 1.0 if quantifier == "forall" else 0.0
     if any(value.shape[i] == 0 for i in dims):
         rest_shape = [n for i, n in enumerate(value.shape) if i not in dims]
         output = torch.full(rest_shape, neutral, dtype=value.dtype, device=value.device)

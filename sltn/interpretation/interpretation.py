@@ -86,6 +86,30 @@ def _aggregate(quantifier: str, formula: Tensor, axes_ops: list[tuple[str, Any]]
     return formula
 
 
+def _count(node: Any, formula: Tensor, axes_ops: list[tuple[str, Any]], guard: Tensor | None) -> Tensor:
+    """Evaluate the counting quantifier *node* over the axes of *axes_ops*, all counted
+    jointly with one counting semantics: ``∃=2 x, y`` counts the pairs ``(x, y)``."""
+    if not axes_ops:
+        return formula
+    semantics = axes_ops[0][1]
+    # A counting semantics has no settings: two instances of the same class are the same semantics.
+    if any(type(op) is not type(semantics) for _, op in axes_ops):
+        raise ValueError(
+            f"The variables of {node!r} are counted jointly, but have different counting "
+            f"semantics: {[op for _, op in axes_ops]}. Set one for all of them."
+        )
+    method = getattr(semantics, node.relation)
+    k = node.k
+
+    def count(xs: torch.Tensor, dim: Any = None, mask: torch.Tensor | None = None) -> torch.Tensor:
+        return method(xs, k, dim=dim, mask=mask)
+
+    # With no instance the count is 0: "at least 0", "at most k" and "exactly 0" hold.
+    holds_for_none = node.relation == "at_most" or k == 0
+    return apply_quantifier(count, formula, [axis for axis, _ in axes_ops], mask=guard,
+                            neutral=1.0 if holds_for_none else 0.0)
+
+
 # An identifier of the repr of a node, with the primes of an alias (t', t'').
 _NAME_TOKEN = re.compile(r"[^\W\d]\w*'*")
 
@@ -577,7 +601,7 @@ class Interpretation(torch.nn.Module):
             self._in_guard = outer
 
     def _eval_bound(self, node: Any, asgn: Assignment) -> Tensor:
-        """Evaluate a Forall/Exists quantifier node."""
+        """Evaluate a Forall/Exists/Count quantifier node."""
         sig = self.signature
         grounded = [v for v in node.var_names if self._has_grounding(v)]
         # A quantifier binds its variables afresh, also inside an outer diagonal group.
@@ -593,12 +617,14 @@ class Interpretation(torch.nn.Module):
         # Individual and structural variables are never mixed in one quantifier
         # (rejected at parse time), and structural ones share one dimension.
         struct_var_names = [v for v in node.var_names if v in sig.structural_variables]
-        quantifier = node.quantifier  # "forall" or "exists"
+        quantifier = node.quantifier  # "forall", "exists" or "count"
 
         formula_result = self._eval(node.formula, assignment)
         guard_result   = self._eval_guard(node.guard, assignment) if node.guard else None
 
         axes_ops = self._quantifier_axes(node, struct_var_names or grounded, assignment)
+        if quantifier == "count":
+            return _count(node, formula_result, axes_ops, guard_result)
         return _aggregate(quantifier, formula_result, axes_ops, guard_result)
 
     def _quantifier_axes(self, node: Any, names: list[str], assignment: Assignment) -> list[tuple[str, Any]]:

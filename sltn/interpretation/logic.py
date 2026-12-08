@@ -9,6 +9,7 @@ from sltn.fol import formula
 from sltn.interpretation.operators import (
     aggregator,
     conjunction,
+    counting,
     disjunction,
     implication,
     negation,
@@ -30,8 +31,9 @@ if TYPE_CHECKING:
 
 # Symbol → Logic field mapping
 
-_LOGIC_OP_FIELDS = ("And", "Or", "Not", "Implies", "Equiv", "Forall", "Exists", "SatAgg", "StructAgg",
-                    "StructForall", "StructExists", "VarAgg")
+_LOGIC_OP_FIELDS = ("And", "Or", "Not", "Implies", "Equiv", "Forall", "Exists", "Count", "SatAgg", "StructAgg",
+                    "StructForall", "StructExists", "StructCount", "VarAgg")
+_QUANTIFIER_FIELDS = {"forall": "Forall", "exists": "Exists", "count": "Count"}
 
 # Printed symbol of each Logic field, taken from the formula classes so that
 # print(logic) and printed formulas agree.
@@ -40,6 +42,7 @@ _DEFAULT_SYMBOLS_DICT = {
     "Not": formula.Not.symbol,
     "Forall": formula.Forall.symbol,
     "Exists": formula.Exists.symbol,
+    "Count": "#",
     "SatAgg": "SatAgg",
 }
 
@@ -56,15 +59,20 @@ _SYMBOL_TO_FIELD: dict[str, str] = {
     if kind in _TOKEN_KIND_TO_FIELD
 }
 _SYMBOL_TO_FIELD["SatAgg"] = "SatAgg"
+# The counting quantifiers ∃≥k, ∃≤k, ∃=k and ∃! share one counting semantics, read and
+# set with the key "#" (or "count"), and "#,x" for the quantifiers over x.
+_SYMBOL_TO_FIELD["#"] = "Count"
+_SYMBOL_TO_FIELD["count"] = "Count"
 
 
 def _parse_kind(q_sym: str, key: str) -> str:
-    """Map a quantifier spelling (``"∀"``, ``"forall"``, ``"∃"``, …) to ``"forall"``/``"exists"``."""
+    """Map a quantifier spelling (``"∀"``, ``"forall"``, ``"∃"``, ``"#"``, …) to
+    ``"forall"``/``"exists"``/``"count"``."""
     field = _SYMBOL_TO_FIELD.get(q_sym.strip())
-    if field not in ("Forall", "Exists"):
+    if field not in ("Forall", "Exists", "Count"):
         raise KeyError(
             f"Unknown quantifier {q_sym.strip()!r} in logic key {key!r}. "
-            f"Use one of 'forall', '∀', 'exists', '∃'."
+            f"Use one of 'forall', '∀', 'exists', '∃', 'count', '#'."
         )
     return field.lower()
 
@@ -102,10 +110,12 @@ class Logic:
         Equiv:      BinaryConnectiveOperator | None                      = None,
         Forall:     AggregationOperator | None                          = None,
         Exists:     AggregationOperator | None                          = None,
+        Count:      counting.CountingSemantics | None                   = None,
         SatAgg:     AggregationOperator | None                          = None,
         StructAgg:  dict[str, dict[str, AggregationOperator]] | None    = None,
         StructForall: AggregationOperator | None                        = None,
         StructExists: AggregationOperator | None                        = None,
+        StructCount: counting.CountingSemantics | None                  = None,
         VarAgg:     dict[str, dict[str, AggregationOperator]] | None    = None,
         *,
         stable:     bool                                                    = DEFAULT_STABLE,
@@ -126,6 +136,9 @@ class Logic:
             Unary negation operator.
         Forall, Exists : AggregationOperator, optional
             The quantifiers over every variable without an entry in ``VarAgg``.
+        Count : CountingSemantics, optional
+            The counting quantifiers ``∃≥k``, ``∃≤k``, ``∃=k`` and ``∃!`` over every variable
+            without an entry in ``VarAgg``.
         SatAgg : AggregationOperator, optional
             Aggregation operator for KB-level clause aggregation.  This must
             be a plain :class:`~sltn.interpretation.operators.AggregationOperator` instance
@@ -137,9 +150,12 @@ class Logic:
             The structural quantifiers of every dimension without a ``StructAgg``
             entry. If ``None``, each such dimension gets its own defaults, the
             p-mean error for ∀ and the Aczél–Alsina t-conorm for ∃ (see :meth:`quantifier_op`).
+        StructCount : CountingSemantics, optional
+            The counting quantifiers of every dimension without a ``StructAgg`` entry. If
+            ``None``, each such dimension gets probabilistic counting (see :meth:`quantifier_op`).
         VarAgg : dict, optional
             Per-variable aggregation operators, keyed as
-            ``{variable: {"forall": op, "exists": op}}``. A quantifier over a
+            ``{variable: {"forall": op, "exists": op, "count": semantics}}``. A quantifier over a
             variable with an entry uses it instead of ``Forall`` / ``Exists``
             (see :meth:`quantifier_op`). An alias (``x1``) uses the entry of its variable.
         stable, eps : optional
@@ -153,9 +169,11 @@ class Logic:
         self.Equiv     = Equiv
         self.Forall    = Forall
         self.Exists    = Exists
+        self.Count     = Count
         self.SatAgg    = SatAgg
         self.StructForall = StructForall
         self.StructExists = StructExists
+        self.StructCount = StructCount
         self.stable    = stable
         self.eps       = eps
         # Binarisation threshold for atomic truth values; set only by classical().
@@ -185,7 +203,7 @@ class Logic:
 
     @property
     def StructAgg(self) -> dict[str, dict[str, AggregationOperator]] | None:
-        """The entries of the dimensions, ``{dim: {"forall": op, "exists": op}}``.
+        """The entries of the dimensions, ``{dim: {"forall": op, "exists": op, "count": semantics}}``.
 
         Assigning a dict replaces them with a copy whose quantifier keys are normalised,
         so ``"∀"``/``"∃"`` and ``"forall"``/``"exists"`` are interchangeable.
@@ -267,17 +285,20 @@ class Logic:
         """The operator of quantifier *kind* over *name*, a variable, a structural variable
         or a dimension.
 
-        *kind* is ``"forall"`` or ``"exists"`` (or another accepted spelling, such as ``"∀"``).
-        The operator is, in this order of precedence:
+        *kind* is ``"forall"``, ``"exists"`` or ``"count"`` (or another accepted spelling, such
+        as ``"∀"`` or ``"#"``); the operator of ``"count"`` is a
+        :class:`~sltn.interpretation.operators.CountingSemantics`. The operator is, in this
+        order of precedence:
 
         1. the entry set for *name*, by ``logic["∀,x"]``, :attr:`VarAgg` or :attr:`StructAgg`
            (see :meth:`quantifier_entry`);
-        2. for a variable, ``Forall`` / ``Exists``;
-        3. for a structural axis, ``StructForall`` / ``StructExists`` if set
-           (``Logic.classical()`` sets them to min / max), else the default of its
-           dimension: :class:`AggregPMeanError` with ``p = 2`` for ``"forall"``, and
+        2. for a variable, ``Forall`` / ``Exists`` / ``Count``;
+        3. for a structural axis, ``StructForall`` / ``StructExists`` / ``StructCount`` if set
+           (``Logic.classical()`` sets them to min / max / Gödel counting), else the default
+           of its dimension: :class:`AggregPMeanError` with ``p = 2`` for ``"forall"``,
            :class:`AggregAczelAlsinaDual` for ``"exists"``, with ``p = max(1, ln n)`` if the
-           dimension was declared with ``n`` labels, else ``p = 2``.
+           dimension was declared with ``n`` labels, else ``p = 2``, and
+           :class:`CountProbabilistic` for ``"count"``.
 
         A structural ∀ often ranges over many instances that the networks start far from
         satisfying, and the p-mean error passes a gradient to every instance. A structural ∃
@@ -298,13 +319,13 @@ class Logic:
             return op
         what, target = self._resolve(name)
         if what == "variable":
-            return self.Forall if kind == "forall" else self.Exists
+            return getattr(self, _QUANTIFIER_FIELDS[kind])
         if what == "dimension" and target not in self._signature.dimensions:
             raise KeyError(
                 f"Unknown structural axis {name.strip()!r}: "
                 f"expected a dimension or a structural variable of the signature."
             )
-        op = self.StructForall if kind == "forall" else self.StructExists
+        op = getattr(self, "Struct" + _QUANTIFIER_FIELDS[kind])
         return op if op is not None else self._default_struct_op(kind, target)
 
     def with_defaults(self, stable: bool | None = None, eps: float | None = None) -> Logic:
@@ -321,7 +342,11 @@ class Logic:
 
         The quantifiers over variables default to the operators of the stable
         product configuration of LTN, the p-mean error (``Forall``) and the p-mean
-        (``Exists``), both with ``p=2``. ``SatAgg`` defaults to the p-mean error
+        (``Exists``), both with ``p=2``. The counting quantifiers over variables
+        (``Count``) default to :class:`CountProbabilistic`, the distribution of the number of
+        true instances: it is classical on crisp truth values, "at least k" decreases with
+        ``k``, and the values of "exactly k" for ``k = 0, …, n`` add up to 1. ``∃≥1`` is then
+        the probabilistic sum, which differs from the p-mean of ``∃``. ``SatAgg`` defaults to the p-mean error
         with ``p=2``, as in LTN: it combines the clauses into one
         training objective, and a clause that cannot be fully satisfied lowers it
         without dominating it. ``AggregAczelAlsina`` makes it the conjunction of the
@@ -329,7 +354,7 @@ class Logic:
         consistent.
 
         The entries of ``StructAgg`` and ``VarAgg``, and ``StructForall`` /
-        ``StructExists``, are copied as given: a structural quantifier without an
+        ``StructExists`` / ``StructCount``, are copied as given: a structural quantifier without an
         entry uses the defaults of :meth:`quantifier_op`.
         """
         stable = self.stable if stable is None else stable
@@ -370,12 +395,14 @@ class Logic:
             Equiv=equiv_op,
             Forall=self.Forall or aggregator.AggregPMeanError(p=2, stable=stable, eps=eps),
             Exists=self.Exists or aggregator.AggregPMean(p=2, stable=stable, eps=eps),
+            Count=self.Count or counting.CountProbabilistic(),
             SatAgg=self.SatAgg or aggregator.AggregPMeanError(p=2, stable=stable, eps=eps),
             # The StructAgg and VarAgg setters copy two levels deep, so setting a
             # quantifier operator on the result does not change this Logic.
             StructAgg=self.StructAgg,
             StructForall=self.StructForall,
             StructExists=self.StructExists,
+            StructCount=self.StructCount,
             VarAgg=self.VarAgg,
             stable=stable,
             eps=eps,
@@ -395,7 +422,8 @@ class Logic:
         All operators are closed over ``{0, 1}``: conjunction is min,
         disjunction is max, negation is ``1 - x``, implication is Gödel
         (``1 if x ≤ y else y``), quantifiers and aggregation use min/max
-        (structural quantifiers too, through ``StructForall`` / ``StructExists``).
+        (structural quantifiers too, through ``StructForall`` / ``StructExists``), and the
+        counting quantifiers use :class:`CountGodel`.
         By default, atomic truth values are binarised at ``threshold``
         (``DEFAULT_CLASSICAL_THRESHOLD = 0.5``); pass ``threshold=None`` for
         unthresholded Zadeh/Gödel operators over ``[0, 1]``.
@@ -416,9 +444,11 @@ class Logic:
             Equiv=implication.Equiv(conjunction.AndMin(), implication.ImpliesGodel()),
             Forall=aggregator.AggregMin(),
             Exists=aggregator.AggregMax(),
+            Count=counting.CountGodel(),
             SatAgg=aggregator.AggregMin(),
             StructForall=aggregator.AggregMin(),
             StructExists=aggregator.AggregMax(),
+            StructCount=counting.CountGodel(),
         )
         logic._threshold = threshold
         return logic
@@ -429,6 +459,8 @@ class Logic:
         if key not in self._struct_defaults:
             if kind == "forall":
                 op = aggregator.AggregPMeanError(p=2, stable=self.stable, eps=self.eps)
+            elif kind == "count":
+                op = counting.CountProbabilistic()
             else:
                 p = 2.0
                 dimension = self._signature.dimensions.get(dim) if self._signature is not None else None
@@ -454,6 +486,8 @@ class Logic:
             logic["forall"] # → logic.Forall
             logic["∀,t"]    # → logic.StructAgg["T"]["forall"] if set, else the default of T
             logic["∃,k"]    # → logic.VarAgg["k"]["exists"] if set, else logic.Exists
+            logic["#"]      # → logic.Count, the semantics of ∃≥k, ∃≤k, ∃=k and ∃!
+            logic["#,k"]    # → the counting semantics of the quantifiers over k
         """
         if "," in key:
             q_sym, axis = key.split(",", 1)
@@ -478,6 +512,8 @@ class Logic:
             logic["∀,t"] = AggregPMean(p=2)   # binds dimension T (t ranges over T)
             logic["∃,t"] = AggregPMean(p=1)
             logic["∃,k"] = AggregAczelAlsinaDual()   # the quantifiers over the variable k
+            logic["#"] = CountProbabilistic()        # the counting quantifiers ∃≥k, ∃=k, ...
+            logic["#,t"] = CountGodel()              # the counting quantifiers over dimension T
         """
         if "," in key:
             q_sym, axis = key.split(",", 1)
@@ -505,7 +541,7 @@ class Logic:
                 for var, ops in val.items():
                     for q, op in ops.items():
                         lines.append(f"    ({_DEFAULT_SYMBOLS_DICT[q.capitalize()]} {var}) : {op}")
-            elif f in ("StructForall", "StructExists"):
+            elif f in ("StructForall", "StructExists", "StructCount"):
                 lines.append(f"    ({_DEFAULT_SYMBOLS_DICT[f[6:]]}, structural): {val}")
             else:
                 lines.append(f"    {_DEFAULT_SYMBOLS_DICT[f]}: {val}")

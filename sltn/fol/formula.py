@@ -7,7 +7,7 @@ Evaluation is handled exclusively by :class:`~sltn.interpretation.Interpretation
 Formulas are:
   - :class:`AtomicFormula`   — P(t1, …, tn)
   - :class:`And`, :class:`Or`, :class:`Not`, :class:`Implies`, :class:`Equivalent`
-  - :class:`Forall`, :class:`Exists`
+  - :class:`Forall`, :class:`Exists`, :class:`Count`
   - :class:`KB`              — knowledge base (flat set of axioms aggregated via SatAgg)
 """
 
@@ -17,6 +17,7 @@ __all__ = [
     "KB",
     "And",
     "AtomicFormula",
+    "Count",
     "Equivalent",
     "Exists",
     "Forall",
@@ -337,6 +338,11 @@ class _BoundFormula(Formula):
     def var_names(self) -> list[str]:
         return [name for group in self._var_groups for name in group]
 
+    def _rebuild(self, var_groups: list[str | list[str]], formula: Formula,
+                 guard: Formula | None = None) -> _BoundFormula:
+        """A quantifier of the same kind as this one over *var_groups*, *formula* and *guard*."""
+        return type(self)(var_groups, formula, guard=guard)
+
     def _compute_free_variables(self) -> set[str]:
         guard_fvs = self.guard.free_variables if self.guard else set()
         return (self.formula.free_variables | guard_fvs) - set(self.var_names)
@@ -366,6 +372,57 @@ class Exists(_BoundFormula):
     """Existential quantifier ``∃ v1, …, (vi, vj), … | guard: φ`` over individual or structural variables."""
     quantifier = "exists"
     symbol     = "∃"
+
+
+#: The relations of a counting quantifier to its count, with their printed symbols.
+COUNT_RELATIONS = {"at_least": "≥", "at_most": "≤", "exactly": "="}
+
+
+class Count(_BoundFormula):
+    """Counting quantifier over individual or structural variables.
+
+    ``∃≥k v | guard: φ`` (at least *k* instances satisfy φ), ``∃≤k`` (at most *k*) and
+    ``∃=k`` (exactly *k*), with ``∃!`` for ``∃=1``. The variables of the quantifier are
+    counted jointly: ``∃=2 x, y: φ`` counts the pairs ``(x, y)``. Its denotation is given
+    by the counting semantics of the interpretation's logic, ``logic["#"]``.
+
+    Parameters
+    ----------
+    var_groups, formula, guard
+        As for :class:`Forall`.
+    relation : str
+        ``"at_least"``, ``"at_most"`` or ``"exactly"``.
+    k : int
+        The count, at least 0.
+    """
+    quantifier = "count"
+
+    def __init__(
+        self,
+        var_groups: list[str | list[str]],
+        formula: Formula,
+        guard: Formula | None = None,
+        *,
+        relation: str,
+        k: int,
+    ) -> None:
+        if relation not in COUNT_RELATIONS:
+            raise ValueError(f"Unknown counting relation {relation!r}: expected one of {sorted(COUNT_RELATIONS)}.")
+        if isinstance(k, bool) or not isinstance(k, int) or k < 0:
+            raise ValueError(f"The count of a counting quantifier must be an integer of at least 0, got {k!r}.")
+        super().__init__(var_groups, formula, guard)
+        self.relation = relation
+        self.k = k
+
+    @property
+    def symbol(self) -> str:   # type: ignore[override]
+        if self.relation == "exactly" and self.k == 1:
+            return "∃!"
+        return f"∃{COUNT_RELATIONS[self.relation]}{self.k}"
+
+    def _rebuild(self, var_groups: list[str | list[str]], formula: Formula,
+                 guard: Formula | None = None) -> Count:
+        return Count(var_groups, formula, guard=guard, relation=self.relation, k=self.k)
 
 
 # Knowledge Base

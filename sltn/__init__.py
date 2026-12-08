@@ -15,6 +15,7 @@ from sltn.fol.formula import (
     KB,
     And,
     AtomicFormula,
+    Count,
     Equivalent,
     Exists,
     Forall,
@@ -101,6 +102,7 @@ __all__ = [  # noqa: RUF022 -- grouped by topic, as in the comments below
     "Equivalent",
     "Forall",
     "Exists",
+    "Count",
     "KB",
     "StructuralRelation",
     # Terms

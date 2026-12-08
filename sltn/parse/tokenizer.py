@@ -27,6 +27,10 @@ UNSUPPORTED_TOKENS = frozenset("⊤⊥")
 RESERVED_NAMES: frozenset[str] = frozenset(BUILTIN_TOKENS) | UNSUPPORTED_TOKENS
 
 _IDENT = re.compile(r"[^\W\d][\w']*")
+# A counting quantifier, ∃ immediately followed by its relation and count: ∃≥2, exists<=3, ∃=0, ∃!.
+_COUNT = re.compile(r"(∃|exists)(!|≥|>=|≤|<=|=)")
+_COUNT_RELATIONS = {"≥": "≥", ">=": "≥", "≤": "≤", "<=": "≤", "=": "="}
+_DIGITS = re.compile(r"[0-9]+")
 _INT = re.compile(r"-?[0-9]+")
 _BUILTIN_SYMBOLS = [t for t in BUILTIN_TOKENS if not _IDENT.fullmatch(t)]
 
@@ -62,8 +66,8 @@ def alias_of(name: str, bases: list[str]) -> tuple[str, str] | None:
 
 @dataclass(frozen=True)
 class Token:
-    kind: str   # a BUILTIN_TOKENS value, or NAME / INT / OP (user infix) / EOF
-    text: str
+    kind: str   # a BUILTIN_TOKENS value, or NAME / INT / OP (user infix) / COUNT / EOF
+    text: str   # for COUNT, the relation and the count, e.g. "≥2" ("=1" for ∃!)
     pos: int
 
 
@@ -78,6 +82,22 @@ def tokenize(s: str, infix_ops: frozenset[str] | set[str] = frozenset()) -> list
         c = s[i]
         if c.isspace():
             i += 1
+            continue
+        m = _COUNT.match(s, i)
+        if m:
+            relation = m.group(2)
+            if relation == "!":
+                tokens.append(Token("COUNT", "=1", i))
+                i = m.end()
+                continue
+            digits = _DIGITS.match(s, m.end())
+            if digits is None:
+                raise ValueError(
+                    f"Counting quantifier {s[i:m.end()]!r} at position {i} must be followed by its "
+                    f"count, an integer of at least 0, without spaces (e.g. '∃≥2 x: ...'), in: {s!r}"
+                )
+            tokens.append(Token("COUNT", _COUNT_RELATIONS[relation] + digits.group(), i))
+            i = digits.end()
             continue
         # Signed integers only appear as a selection index: x[t=-1].
         m = _INT.match(s, i)
