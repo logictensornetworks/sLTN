@@ -38,7 +38,7 @@ from abc import ABC, abstractmethod
 
 import torch
 
-from .aggregator import AggregMax, _mask_weights
+from .aggregator import AggregMax
 from .base import fuzzy_operator
 
 # ---------------------------------------------------------------------------
@@ -59,7 +59,7 @@ def _flatten(xs, dim, mask):
     """
     w = None
     if mask is not None:
-        xs, w = _mask_weights(xs, mask)
+        xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
     if dim is None:
         dims = list(range(xs.ndim))
     else:
@@ -117,7 +117,7 @@ class CountGodel(CountingSemantics):
     def at_least(self, xs, k, dim=None, keepdim=False, mask=None):
         k = _check_count(k)
         if mask is not None:
-            xs, w = _mask_weights(xs, mask)
+            xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
             xs, mask = torch.minimum(w, xs), None
         if k == 0:
             x, _, keep = _flatten(xs, dim, mask)

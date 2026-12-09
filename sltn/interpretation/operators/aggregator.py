@@ -1,69 +1,12 @@
 from __future__ import annotations
 
+import math
+from abc import abstractmethod
+
 import torch
 
 from .base import AggregationOperator, fuzzy_operator
 from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0, safe_div
-
-
-def _mask_weights(xs, mask):
-    """Return *xs* and *mask* broadcast to one shape, the mask as float weights.
-
-    Broadcasting lets the weighted means count every entry a partial mask spans.
-    """
-    return torch.broadcast_tensors(xs, mask.to(xs.dtype))
-
-
-def _check_k(k: int) -> int:
-    if k < 1:
-        raise ValueError(f"k must be at least 1, got {k}.")
-    return k
-
-
-def _kth(xs, dim, keepdim, mask, k: int, largest: bool):
-    """The *k*-th largest (or smallest) value over *dim*: the max (min) for k = 1.
-
-    The value is taken over all the reduced dims jointly. A mask only decides whether
-    an entry takes part (weight above 0): soft weights are not used, and the mask
-    receives no gradient. With fewer than *k* entries taking part, the result is 0 for
-    the largest ("at least k hold" is false) and 1 for the smallest ("fewer than k
-    fail" is true).
-    """
-    k = _check_k(k)
-
-    # Normalise dims; None reduces over every dim, as torch.mean does.
-    if dim is None:
-        dims = list(range(xs.ndim))
-    else:
-        dims = [dim] if isinstance(dim, int) else list(dim)
-    dims = sorted(d % xs.ndim for d in dims)
-    kept = [d for d in range(xs.ndim) if d not in dims]
-
-    # Flatten the reduced dims into one trailing dim, so that the k-th value is taken
-    # over all of them jointly, not one dim at a time.
-    def flatten(t):
-        return t.permute(kept + dims).reshape(*[t.shape[d] for d in kept], -1)
-
-    if mask is not None:
-        xs, w = _mask_weights(xs, mask)
-    flat = flatten(xs)
-    too_few = 0.0 if largest else 1.0
-    if k > flat.shape[-1]:
-        result = flat.new_full(flat.shape[:-1], too_few)
-    else:
-        if mask is not None:
-            # Entries left out are filled with -inf / +inf, so that they come after every
-            # entry taking part; the count of the entries taking part decides the rest.
-            valid = flatten(w > 0)
-            flat = torch.where(valid, flat, float("-inf") if largest else float("inf"))
-        result = torch.topk(flat, k=k, dim=-1, largest=largest, sorted=True).values[..., -1]
-        if mask is not None:
-            result = torch.where(valid.sum(dim=-1) >= k, result, torch.full_like(result, too_few))
-
-    if keepdim:
-        for d in dims:
-            result = result.unsqueeze(d)
-    return result
 
 
 @fuzzy_operator
@@ -72,13 +15,11 @@ class AggregMin(AggregationOperator):
 
     ``k = 1`` (default) is the minimum. For ``k > 1`` the result is the k-th smallest
     value: on crisp values it is 1 if fewer than ``k`` arguments are 0, so it reads "all
-    but at most ``k - 1`` hold". It is the dual of :class:`AggregMax` with the same ``k``:
-    ``AggregMin(k)(x) = 1 - AggregMax(k)(1 - x)``. Only the k-th smallest argument
-    receives a gradient.
+    but at most ``k - 1`` hold". Only the k-th smallest argument receives a gradient.
 
     The value is taken over all the reduced dims jointly. A mask only decides whether an
-    entry takes part (weight above 0). With fewer than ``k`` entries taking part, the
-    result is 1.
+    entry takes part (weight above 0): soft weights are not used, and the mask receives no
+    gradient. With fewer than ``k`` entries taking part, the result is 1.
 
     Parameters
     ----------
@@ -88,128 +29,279 @@ class AggregMin(AggregationOperator):
     k: int = 1
 
     def __post_init__(self) -> None:
-        _check_k(self.k)
+        if self.k < 1:
+            raise ValueError(f"k must be at least 1, got {self.k}.")
 
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, k=None):
-        return _kth(xs, dim, keepdim, mask, self.k if k is None else k, largest=False)
+    def __call__(self, xs, dim=None, keepdim=False, mask=None):
+        dims = list(range(xs.ndim)) if dim is None else [dim] if isinstance(dim, int) else list(dim)
+        dims = sorted(d % xs.ndim for d in dims)
+        kept = [d for d in range(xs.ndim) if d not in dims]
+
+        # The reduced dims are flattened into one trailing dim, so that the k-th value is
+        # taken over all of them jointly.
+        def flatten(t):
+            return t.permute(kept + dims).reshape(*[t.shape[d] for d in kept], -1)
+
+        if mask is not None:
+            # Broadcasting lets a mask over some dims weight every entry it spans.
+            xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
+        flat = flatten(xs)
+        if self.k > flat.shape[-1]:
+            result = flat.new_ones(flat.shape[:-1])
+        else:
+            if mask is not None:
+                # A left-out entry is +inf, after every entry taking part.
+                valid = flatten(w > 0)
+                flat = torch.where(valid, flat, float("inf"))
+            result = torch.topk(flat, k=self.k, dim=-1, largest=False, sorted=True).values[..., -1]
+            if mask is not None:
+                result = torch.where(valid.sum(dim=-1) >= self.k, result, torch.ones_like(result))
+
+        if keepdim:
+            for d in dims:
+                result = result.unsqueeze(d)
+        return result
 
 
-@fuzzy_operator
-class AggregMax(AggregationOperator):
-    """Max fuzzy aggregation, extended to the k-th largest value: an ∃.
+def _safe_pow(base, exponent):
+    """``base ** exponent`` for ``base >= 0`` and ``exponent > 0``. Below 1 the gradient of
+    the power is infinite where ``base`` is 0; there it is taken as 0."""
+    if exponent >= 1:
+        return torch.pow(base, exponent)
+    zero = base == 0
+    power = torch.pow(torch.where(zero, torch.ones_like(base), base), exponent)
+    return torch.where(zero, torch.zeros_like(base), power)
 
-    ``k = 1`` (default) is the maximum. For ``k > 1`` the result is the k-th largest
-    value: on crisp values it is 1 if at least ``k`` arguments are 1, so it reads "at
-    least ``k`` hold", the Gödel counting quantifier. It is the dual of
-    :class:`AggregMin` with the same ``k``. Only the k-th largest argument receives a
-    gradient.
 
-    "Exactly k" is ``AggregMax(k) ∧ ¬AggregMax(k + 1)``, which with the minimum for ∧ is
-    ``min(x_(k), 1 - x_(k+1))`` (:class:`CountGodel`).
+class AggregGenerated(AggregationOperator):
+    """Base of the aggregators given by an additive generator ``g``: a continuous, strictly
+    decreasing map of ``[0, 1]`` onto ``[0, g(0)]``, with ``g(1) = 0`` and ``g(0)`` finite
+    or infinite.
 
-    The value is taken over all the reduced dims jointly. A mask only decides whether an
-    entry takes part (weight above 0). With fewer than ``k`` entries taking part, the
-    result is 0.
+    The aggregator has two forms, chosen with ``mean``:
 
-    Parameters
-    ----------
-    k : int
-        Rank of the value returned, at least 1. Default: 1 (the maximum).
+    - the sum form, ``g⁻¹(min(sum_i g(x_i), g(0)))``, is the t-norm generated by ``g``
+      extended to many arguments: a ∀ that agrees with classical logic on crisp values
+      and lies below the minimum;
+    - the mean form, ``g⁻¹(mean_i g(x_i))``, is the quasi-arithmetic mean of ``g``: it
+      lies between the minimum and the maximum, and agrees with classical logic on crisp
+      values only if ``g(0)`` is infinite.
+
+    The generator ``-log x`` gives the product and the geometric mean, ``1 - x`` the
+    Łukasiewicz t-norm and the arithmetic mean. :class:`AggregDual` gives the t-conorm, or
+    the dual mean, for ∃.
+
+    With a mask of weights ``w``, each ``g(x_i)`` is multiplied by ``w_i``: in the sum form
+    an entry counts ``w_i`` times, and the mean form divides by ``sum_i w_i``. An entry of
+    weight 0 adds nothing and receives no gradient; the empty ∀ is 1.
     """
-    k: int = 1
+    __slots__ = ()
 
-    def __post_init__(self) -> None:
-        _check_k(self.k)
+    # A family computes with h = a + b * g, b != 0, which gives the same two forms and is
+    # chosen for accuracy (x ** p in place of (1 - x ** p) / p). _h and _h_inv apply the
+    # stable shifts of the family; _h_one and _h_zero are h(1) and h(0).
 
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, k=None):
-        return _kth(xs, dim, keepdim, mask, self.k if k is None else k, largest=True)
+    @abstractmethod
+    def _h(self, xs, stable): ...
+
+    @abstractmethod
+    def _h_inv(self, h, stable): ...
+
+    @abstractmethod
+    def _h_one(self): ...
+
+    @abstractmethod
+    def _h_zero(self): ...
+
+    def _sum_form(self, h_sum, total):
+        # The sum form in terms of h, before the inverse: sum_i w_i h(x_i) + h(1) (1 - sum_i w_i),
+        # kept between h(1) and h(0).
+        h_one, h_zero = self._h_one(), self._h_zero()
+        return (h_sum + h_one * (1 - total)).clamp(min(h_one, h_zero), max(h_one, h_zero))
+
+    def __call__(self, xs, dim=None, keepdim=False, mask=None, stable=None):
+        stable = self.stable if stable is None else stable
+        if mask is None:
+            h = self._h(xs, stable)
+            if self.mean:
+                return self._h_inv(torch.mean(h, dim=dim, keepdim=keepdim), stable)
+            h_sum = torch.sum(h, dim=dim, keepdim=keepdim)
+            n = h.numel() // h_sum.numel()   # entries per result
+            return self._h_inv(self._sum_form(h_sum, n), stable)
+        xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
+        # A left-out entry is replaced by 1, the neutral element, and adds nothing. A mean
+        # whose h is infinite at 1 (AggregPMeanError with p <= 0) takes 0 instead.
+        neutral = 1. if math.isfinite(self._h_one()) else 0.
+        h = self._h(torch.where(w > 0, xs, torch.full_like(xs, neutral)), stable)
+        h_sum = torch.sum(w * h, dim=dim, keepdim=keepdim)
+        total = torch.sum(w, dim=dim, keepdim=keepdim)
+        h_agg = safe_div(h_sum, total) if self.mean else self._sum_form(h_sum, total)
+        # The empty ∀ is 1. There the inverse is taken at an inner point, where its gradient is finite.
+        empty = total == 0
+        inner = self._h(xs.new_tensor(0.5), stable)
+        value = self._h_inv(torch.where(empty, inner, h_agg), stable)
+        return torch.where(empty, torch.ones_like(value), value)
 
 
 @fuzzy_operator
-class AggregGeometricMean(AggregationOperator):
-    """Geometric mean fuzzy aggregation operator.
+class AggregSchweizerSklar(AggregGenerated):
+    """Schweizer–Sklar fuzzy aggregation, with generator ``(1 - x ** p) / p``, and ``-log x``
+    for ``p = 0``.
+
+    The sum form, ``max(0, sum_i x_i ** p - (n - 1)) ** (1 / p)``, is the Schweizer–Sklar
+    t-norm, a ∀: ``p → -∞`` is the minimum, ``p = 0`` the product, ``p = 1`` the Łukasiewicz
+    t-norm. For ``p <= 0`` it is 0 only if an argument is 0, and every argument receives a
+    gradient; for ``p > 0`` it is 0 as soon as ``sum_i x_i ** p`` falls to ``n - 1``, and
+    there gives no gradient. The mean form is :class:`AggregPMean`, and
+    :class:`AggregGeometricMean` for ``p = 0``.
 
     Parameters
     ----------
+    p : float
+        Any real number.
+    mean : bool
+        If ``True``, the mean form; otherwise the sum form.
     stable : bool
-        If ``True``, maps inputs to ``[eps, 1]`` with :func:`pi_0` before
-        taking the log, so the value and gradient stay finite at 0.
+        If ``True``, maps the arguments, and the aggregate of their powers, to ``[eps, 1]``
+        with :func:`pi_0`, so that values and gradients stay finite at 0.
     eps : float
         Shift used by :func:`pi_0` when *stable* is ``True``.
-
-    Notes
-    -----
-    The geometric mean is the limit of :class:`AggregPMean` as ``p → 0`` and
-    behaves like a normalised product, i.e. a soft ∀.  With a mask it is the
-    weighted geometric mean ``exp(sum(w_i * log(x_i)) / sum(w_i))``.
     """
+    p: float = -1
+    mean: bool = False
     stable: bool = DEFAULT_STABLE
     eps: float = DEFAULT_EPS
 
-    def __call__(self, xs, dim=None, mask=None, keepdim=False, stable=None):
-        stable = self.stable if stable is None else stable
-
+    def _h(self, xs, stable):
         if stable:
             xs = pi_0(xs, self.eps)
+        if self.p == 0:
+            return -torch.log(xs)
+        return _safe_pow(xs, self.p) if self.p > 0 else torch.pow(xs, self.p)
 
-        if mask is not None:
-            # Zero-weight entries are replaced by 1 (log 1 = 0) so they never
-            # contribute and log(0) never gives 0 * -inf = NaN.
-            xs, w = _mask_weights(xs, mask)
-            safe_xs     = torch.where(w > 0, xs, torch.ones_like(xs))
-            log_xs      = torch.log(safe_xs)
-            numerator   = torch.sum(w * log_xs, dim=dim, keepdim=keepdim)
-            denominator = torch.sum(w,          dim=dim, keepdim=keepdim)
-            mean_log    = safe_div(numerator, denominator)
-        else:
-            mean_log = torch.mean(torch.log(xs), dim=dim, keepdim=keepdim)
+    def _h_inv(self, h, stable):
+        if self.p == 0:
+            return torch.exp(-h)
+        if stable:
+            h = pi_0(h, self.eps)
+        return _safe_pow(h, 1 / self.p) if self.p > 0 else torch.pow(h, 1 / self.p)
 
-        return torch.exp(mean_log)
+    def _h_one(self):
+        return 0. if self.p == 0 else 1.
+
+    def _h_zero(self):
+        return float("inf") if self.p <= 0 else 0.
+
+
+class AggregPMean(AggregSchweizerSklar):
+    """pMean fuzzy aggregation, ``(mean_i x_i ** p) ** (1 / p)``: the mean form of
+    :class:`AggregSchweizerSklar`.
+
+    For ``p >= 1`` it lies between the arithmetic mean and the maximum and suits ∃; for
+    ``p < 1`` it moves towards the minimum and suits ∀. ``p = 0`` is the geometric mean.
+    ``stable`` and ``eps`` are those of :class:`AggregSchweizerSklar`.
+    """
+    __slots__ = ()
+
+    def __init__(self, p=2, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
+        super().__init__(p=p, mean=True, stable=stable, eps=eps)
+
+    def __repr__(self):
+        return f"AggregPMean(p={self.p!r}, stable={self.stable!r}, eps={self.eps!r})"
+
+
+class AggregGeometricMean(AggregSchweizerSklar):
+    """Geometric mean fuzzy aggregation, ``exp(mean_i log x_i)``: the mean form of
+    :class:`AggregSchweizerSklar` with ``p = 0``, and the limit of :class:`AggregPMean` as
+    ``p → 0``. It is the product normalised by the number of arguments, and is 0 as soon as
+    one argument is 0. ``stable`` and ``eps`` are those of :class:`AggregSchweizerSklar`.
+    """
+    __slots__ = ()
+
+    def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
+        super().__init__(p=0, mean=True, stable=stable, eps=eps)
+
+    def __repr__(self):
+        return f"AggregGeometricMean(stable={self.stable!r}, eps={self.eps!r})"
 
 
 @fuzzy_operator
-class AggregPMean(AggregationOperator):
-    """pMean fuzzy aggregation operator, ``(mean(x_i ** p)) ** (1 / p)``.
+class AggregYager(AggregGenerated):
+    """Yager fuzzy aggregation, with generator ``(1 - x) ** p``: :class:`AggregSchweizerSklar`
+    applied to the errors ``1 - x_i``.
 
-    For ``p >= 1`` it lies between the arithmetic mean and the max and suits
-    ∃; for ``p < 1`` it moves towards the min and suits ∀.  ``p = 0`` is the
-    geometric mean.  With a mask it is the weighted mean
-    ``(sum(w_i * x_i ** p) / sum(w_i)) ** (1 / p)``.
+    The sum form, ``1 - min(1, (sum_i (1 - x_i) ** p) ** (1 / p))``, is the Yager t-norm, a
+    ∀: ``p = 1`` is the Łukasiewicz t-norm (:class:`AggregLuk`) and ``p → ∞`` the minimum.
+    It is 0 as soon as the p-norm of the errors reaches 1, and there gives no gradient. The
+    mean form is :class:`AggregPMeanError`.
+
+    Parameters
+    ----------
+    p : float
+        Above 0 in the sum form; any real number in the mean form.
+    mean : bool
+        If ``True``, the mean form; otherwise the sum form.
+    stable : bool
+        If ``True``, maps the errors, and the aggregate of their powers, to ``[eps, 1]``
+        with :func:`pi_0`, so that gradients stay finite where the errors are 0.
+    eps : float
+        Shift used by :func:`pi_0` when *stable* is ``True``.
     """
     p: float = 2
+    mean: bool = False
     stable: bool = DEFAULT_STABLE
     eps: float = DEFAULT_EPS
 
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, p=None, stable=None):
+    # Schweizer–Sklar on the errors 1 - x: its methods are reused, on the same fields.
 
-        p = self.p if p is None else p
-        stable = self.stable if stable is None else stable
+    def _h(self, xs, stable):
+        if not (self.mean or self.p > 0):
+            raise ValueError(f"The sum form needs p above 0, got {self.p}.")
+        return AggregSchweizerSklar._h(self, 1. - xs, stable)
 
-        if p == 0:
-            # The p-mean tends to the geometric mean as p -> 0.
-            return AggregGeometricMean(stable=stable, eps=self.eps)(xs, dim=dim, keepdim=keepdim, mask=mask)
+    def _h_inv(self, h, stable):
+        return 1. - AggregSchweizerSklar._h_inv(self, h, stable)
 
-        if stable:
-            # Protects inner pow for p < 1
-            xs = pi_0(xs, self.eps)
+    def _h_one(self):
+        return AggregSchweizerSklar._h_zero(self)
 
-        if mask is not None:
-            xs, w = _mask_weights(xs, mask)
-            # Masked-out entries get a finite placeholder: 0 ** p is inf for p < 0.
-            xs_pow      = torch.pow(torch.where(w > 0, xs, torch.ones_like(xs)), p)
-            numerator   = torch.sum(w * xs_pow, dim=dim, keepdim=keepdim)
-            denominator = torch.sum(w,          dim=dim, keepdim=keepdim)
-            empty       = denominator == 0
-            mean_val    = safe_div(numerator, denominator)
-            if stable:
-                mean_val = pi_0(mean_val, self.eps)
-            # An empty mask gives a finite value with finite gradients, also for p < 0.
-            return torch.pow(torch.where(empty, torch.ones_like(mean_val), mean_val), 1 / p)
-        else:
-            mean_val = torch.mean(torch.pow(xs, p), dim=dim, keepdim=keepdim)
-            if stable:
-                mean_val = pi_0(mean_val, self.eps)
-            return torch.pow(mean_val, 1 / p)
+    def _h_zero(self):
+        return AggregSchweizerSklar._h_one(self)
+
+
+class AggregPMeanError(AggregYager):
+    """pMeanError fuzzy aggregation, ``1 - (mean_i (1 - x_i) ** p) ** (1 / p)``: the mean form
+    of :class:`AggregYager`, and the dual of :class:`AggregPMean`.
+
+    A soft ∀ that penalises the errors ``1 - x_i`` by their p-norm: ``p = 1`` is the
+    arithmetic mean, and a larger ``p`` moves it towards the minimum; ``p = 0`` is
+    ``1 - exp(mean_i log(1 - x_i))``. ``stable`` and ``eps`` are those of
+    :class:`AggregYager`.
+    """
+    __slots__ = ()
+
+    def __init__(self, p=2, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
+        super().__init__(p=p, mean=True, stable=stable, eps=eps)
+
+    def __repr__(self):
+        return f"AggregPMeanError(p={self.p!r}, stable={self.stable!r}, eps={self.eps!r})"
+
+
+class AggregLuk(AggregYager):
+    """Łukasiewicz fuzzy aggregation, with generator ``1 - x``: :class:`AggregYager` with
+    ``p = 1``.
+
+    The sum form, ``max(0, 1 - sum_i (1 - x_i))``, is the Łukasiewicz t-norm, a ∀; its dual
+    ``min(1, sum_i x_i)`` is the bounded sum, an ∃. It is 0 as soon as the errors add up to
+    1, and there gives no gradient. The mean form is the arithmetic mean.
+    """
+    __slots__ = ()
+
+    def __init__(self, mean=False, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
+        super().__init__(p=1, mean=mean, stable=stable, eps=eps)
+
+    def __repr__(self):
+        return f"AggregLuk(mean={self.mean!r}, stable={self.stable!r}, eps={self.eps!r})"
 
 
 @fuzzy_operator
@@ -242,19 +334,48 @@ class AggregDual(AggregationOperator):
         return 1. - self.agg_op(1. - xs, dim=dim, keepdim=keepdim, mask=mask, **kwargs)
 
 
+class AggregMax(AggregDual):
+    """Max fuzzy aggregation, extended to the k-th largest value: an ∃, the dual of
+    :class:`AggregMin` with the same ``k``.
+
+    ``k = 1`` (default) is the maximum. For ``k > 1`` the result is the k-th largest
+    value: on crisp values it is 1 if at least ``k`` arguments are 1, so it reads "at
+    least ``k`` hold", the Gödel counting quantifier. "Exactly k" is
+    ``AggregMax(k) ∧ ¬AggregMax(k + 1)``, which with the minimum for ∧ is
+    ``min(x_(k), 1 - x_(k+1))`` (:class:`CountGodel`). Only the k-th largest argument
+    receives a gradient. With fewer than ``k`` entries taking part, the result is 0.
+    """
+    __slots__ = ()
+
+    def __init__(self, k=1):
+        super().__init__(AggregMin(k=k))
+
+    @property
+    def k(self):
+        """``k`` of the dual :class:`AggregMin`, where it is stored; assigning it sets it there."""
+        return self.agg_op.k
+
+    @k.setter
+    def k(self, value):
+        self.agg_op.k = value
+
+    def __repr__(self):
+        return f"AggregMax(k={self.k})"
+
+
 @fuzzy_operator
 class AggregAczelAlsina(AggregationOperator):
     """Aczél–Alsina fuzzy aggregation, ``exp(-(sum_i (-log x_i) ** p) ** (1 / p))``: the
     Aczél–Alsina t-norm extended to many arguments, a ∀.
 
-    It is the p-norm of the values ``u_i = -log x_i``, which map 1 to 0 and 0 to infinity.
-    ``p = 1`` is the product (:class:`AggregProd`) and ``p → ∞`` the minimum, so ``p``
-    moves from the one to the other, as in :class:`AggregPMeanError`. Unlike a mean, it
-    agrees with classical logic on crisp values (0 as soon as one argument is 0, 1 if all
-    are 1) and stays close to it near them: a single argument ``1 - δ`` among ones gives
-    ``1 - δ``. Every argument receives a gradient, the smallest ones the largest share.
-    With a mask it is ``exp(-(sum_i w_i u_i ** p) ** (1 / p))``: an entry of weight 0 is
-    left out, and the empty ∀ is 1.
+    It is ``exp(-‖u‖_p)``, the p-norm of the costs ``u_i = -log x_i``: the t-norm with
+    generator ``(-log x) ** p`` (see :class:`AggregGenerated`), computed from the p-norm so
+    that a large ``p`` neither overflows nor underflows. ``p = 1`` is the product
+    (:class:`AggregProd`) and ``p → ∞`` the minimum. It agrees with classical logic on crisp
+    values and stays close to it near them: one argument ``1 - δ`` among ones gives
+    ``1 - δ``. Every argument receives a gradient, the smallest ones the largest share. With
+    a mask, the weight of an entry multiplies ``u_i ** p``; an entry of weight 0 is left out,
+    and the empty ∀ is 1.
 
     Parameters
     ----------
@@ -271,8 +392,8 @@ class AggregAczelAlsina(AggregationOperator):
     stable: bool = DEFAULT_STABLE
     eps: float = DEFAULT_EPS
 
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, p=None, stable=None):
-        p = self.p if p is None else p
+    def __call__(self, xs, dim=None, keepdim=False, mask=None, stable=None):
+        p = self.p
         stable = self.stable if stable is None else stable
         if not p >= 1:
             raise ValueError(f"p must be at least 1, got {p}.")
@@ -281,7 +402,7 @@ class AggregAczelAlsina(AggregationOperator):
         u = -torch.log(xs.clamp_min(torch.finfo(xs.dtype).tiny))
         w = None
         if mask is not None:
-            u, w = _mask_weights(u, mask)
+            u, w = torch.broadcast_tensors(u, mask.to(u.dtype))
             u = torch.where(w > 0, u, torch.zeros_like(u))   # a left-out entry counts as 1
         dims = tuple(range(u.ndim)) if dim is None else (dim,) if isinstance(dim, int) else tuple(dim)
         # The p-norm is computed as m * (sum (u / m) ** p) ** (1 / p), with m the largest u,
@@ -302,14 +423,9 @@ class AggregAczelAlsina(AggregationOperator):
 
 
 class AggregAczelAlsinaDual(AggregDual):
-    """The dual of :class:`AggregAczelAlsina`: ``1 - exp(-(sum_i (-log(1 - x_i)) ** p) ** (1 / p))``,
-    the Aczél–Alsina t-conorm, an ∃.
-
-    ``p = 1`` is the probabilistic sum (:class:`AggregProbSum`) and ``p → ∞`` the maximum.
-    It is exactly 1 as soon as one argument is 1, whatever the others: ``-log(1 - x)`` maps 1
-    to infinity, so the p-norm is infinite. If every argument is below 1, so is the value.
-    A single argument ``1 - δ`` among zeros gives ``1 - δ``, whereas a mean lowers it. Many
-    small values add up: n arguments ``ε`` give about ``n ** (1 / p) * ε``.
+    """The dual of :class:`AggregAczelAlsina`, the Aczél–Alsina t-conorm, an ∃: ``p = 1`` is
+    the probabilistic sum (:class:`AggregProbSum`) and ``p → ∞`` the maximum. It is 1 as
+    soon as one argument is 1, and one argument ``1 - δ`` among zeros gives ``1 - δ``.
     """
     __slots__ = ()
 
@@ -330,21 +446,12 @@ class AggregAczelAlsinaDual(AggregDual):
 
 
 class AggregProd(AggregAczelAlsina):
-    """Product fuzzy aggregation, ``prod(x_i)``: the product t-norm extended to many
-    arguments, a ∀ (e.g. ``G`` over time in the product semantics of LTLf).
+    """Product fuzzy aggregation, ``prod_i x_i``: the product t-norm extended to many
+    arguments, a ∀, and :class:`AggregAczelAlsina` with ``p = 1``. Its value decreases with
+    the number of arguments. With a mask it is ``prod_i x_i ** w_i``.
 
-    It is :class:`AggregAczelAlsina` with ``p = 1``, which ``p`` keeps. Unlike a mean, every
-    argument receives a gradient, and the value decreases with the number of arguments.
-    With a mask it is ``prod(x_i ** w_i)``: an entry of weight 0 is left out, and a soft
-    weight lowers its influence.
-
-    Parameters
-    ----------
-    stable : bool
-        If ``True``, maps inputs to ``[eps, 1]`` with :func:`pi_0`. Otherwise an argument
-        at exactly 0 gives no gradient, since the product is computed from logarithms.
-    eps : float
-        Shift used by :func:`pi_0` when *stable* is ``True``.
+    ``stable`` and ``eps`` are those of :class:`AggregAczelAlsina`. Without ``stable``, an
+    argument at exactly 0 gives no gradient, since the product is computed from logarithms.
     """
     __slots__ = ()
 
@@ -356,17 +463,14 @@ class AggregProd(AggregAczelAlsina):
             raise AttributeError(f"AggregProd has p = 1; use AggregAczelAlsina(p={value}) for another exponent.")
         super().__setattr__(name, value)
 
-    def __call__(self, xs, dim=None, keepdim=False, mask=None, stable=None):
-        return super().__call__(xs, dim=dim, keepdim=keepdim, mask=mask, p=1, stable=stable)
-
     def __repr__(self):
-        return f"AggregProd(stable={self.stable}, eps={self.eps})"
+        return f"AggregProd(stable={self.stable!r}, eps={self.eps!r})"
 
 
 class AggregProbSum(AggregAczelAlsinaDual):
-    """Probabilistic-sum fuzzy aggregation, the dual of :class:`AggregProd`:
-    ``1 - prod(1 - x_i)``, an ∃ (e.g. ``F`` over time in the product semantics of LTLf).
-    It is :class:`AggregAczelAlsinaDual` with ``p = 1``."""
+    """Probabilistic-sum fuzzy aggregation, ``1 - prod_i (1 - x_i)``: the dual of
+    :class:`AggregProd`, an ∃, and :class:`AggregAczelAlsinaDual` with ``p = 1``.
+    """
     __slots__ = ()
 
     def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
@@ -374,24 +478,3 @@ class AggregProbSum(AggregAczelAlsinaDual):
 
     def __repr__(self):
         return f"AggregProbSum(stable={self.stable}, eps={self.eps})"
-
-
-class AggregPMeanError(AggregDual):
-    """pMeanError fuzzy aggregation operator, the dual of :class:`AggregPMean`:
-    ``1 - pMean(1 - xs)``."""
-    __slots__ = ()
-
-    def __init__(self, p=2, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
-        super().__init__(AggregPMean(p=p, stable=stable, eps=eps))
-
-    @property
-    def p(self):
-        """``p`` of the pMean, where it is stored; assigning it sets it there (e.g. to anneal it)."""
-        return self.agg_op.p
-
-    @p.setter
-    def p(self, value):
-        self.agg_op.p = value
-
-    def __repr__(self):
-        return f"AggregPMeanError(p={self.p}, stable={self.stable}, eps={self.eps})"

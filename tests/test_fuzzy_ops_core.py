@@ -415,13 +415,12 @@ def test_aggregmin_aggregmax_reject_k_below_one() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         fuzzy_ops.AggregMin(k=0)
     with pytest.raises(ValueError, match="at least 1"):
-        fuzzy_ops.AggregMax()(torch.rand(3), dim=0, k=0)
+        fuzzy_ops.AggregMax(k=0)
 
 
 
 
 @pytest.mark.parametrize("cls, component, args", [
-    (fuzzy_ops.AggregPMeanError, "agg_op", (torch.tensor([1.0, 0.5]),)),
     (fuzzy_ops.OrProbSum, "and_op", (torch.tensor(0.5), torch.tensor(0.5))),
     (fuzzy_ops.OrLuk, "and_op", (torch.tensor(1.0), torch.tensor(0.0))),
     (fuzzy_ops.ImpliesReichenbach, "and_op", (torch.tensor(0.0), torch.tensor(0.0))),

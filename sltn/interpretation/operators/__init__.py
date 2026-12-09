@@ -17,7 +17,8 @@ Connectives:
 Aggregation:
   - :mod:`.aggregator`   — AggregMin, AggregMax, AggregGeometricMean, AggregPMean, AggregPMeanError,
                            AggregProd, AggregProbSum, AggregAczelAlsina, AggregAczelAlsinaDual,
-                           AggregDual
+                           AggregDual, AggregGenerated, AggregLuk, AggregYager,
+                           AggregSchweizerSklar
   - :mod:`.counting`     — counting quantifiers: CountGodel, CountProbabilistic, CountLukasiewicz
                            (CountingSemantics)
 """
@@ -27,13 +28,17 @@ from .aggregator import (
     AggregAczelAlsina,
     AggregAczelAlsinaDual,
     AggregDual,
+    AggregGenerated,
     AggregGeometricMean,
+    AggregLuk,
     AggregMax,
     AggregMin,
     AggregPMean,
     AggregPMeanError,
     AggregProbSum,
     AggregProd,
+    AggregSchweizerSklar,
+    AggregYager,
 )
 from .base import (
     AggregationOperator,
@@ -86,13 +91,17 @@ __all__ = [
     "AggregAczelAlsina",
     "AggregAczelAlsinaDual",
     "AggregDual",
+    "AggregGenerated",
     "AggregGeometricMean",
+    "AggregLuk",
     "AggregMax",
     "AggregMin",
     "AggregPMean",
     "AggregPMeanError",
     "AggregProbSum",
     "AggregProd",
+    "AggregSchweizerSklar",
+    "AggregYager",
     "AggregationOperator",
     "AndAczelAlsina",
     "AndCos",
