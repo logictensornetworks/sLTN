@@ -9,8 +9,8 @@ from .type import (
     PositiveReal,
     Real,
     Type,
+    categorical_type,
     product_type,
-    simplex_type,
 )
 
 __all__ = [
@@ -22,6 +22,6 @@ __all__ = [
     "Real",
     "Tensor",
     "Type",
+    "categorical_type",
     "product_type",
-    "simplex_type",
 ]

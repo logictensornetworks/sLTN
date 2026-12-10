@@ -709,6 +709,8 @@ class Interpretation(torch.nn.Module):
         built by hand may leave them ``None``, and the names of the dimensions are used.
         """
         grounding = self._get_grounding(sym.name)
+        if grounding is None and getattr(sym, "equality", False):
+            grounding = self._type_equality(sym)
         if grounding is None:
             kind = "Predicate" if isinstance(sym, PredicateSymbol) else "Function"
             raise RuntimeError(
@@ -716,6 +718,23 @@ class Interpretation(torch.nn.Module):
                 f"Use 'interp[{sym.name!r}] = callable' to ground it."
             )
         return _SymbolProxy(sym, grounding, self, structural_axes_override=output_axes)
+
+    def _type_equality(self, sym: PredicateSymbol):
+        """The equality of the Type of the sort of the equality predicate *sym*, applied with
+        the feature axes flattened into one."""
+        sort = sym.input_sorts[0]
+        typ = _resolve_sort_type(sort, self)
+        equality = typ.equality if typ is not None else None
+        if equality is None:
+            raise RuntimeError(
+                f"Equality predicate '{sym.name}' has no grounding, and the Type of sort "
+                f"'{sort.name}' has no equality. Ground it with 'interp[{sym.name!r}] = callable', "
+                f"or give the Type one with Type(..., equality=...)."
+            )
+        k = len(typ.shape)
+        if k == 1:
+            return equality
+        return lambda x, y: equality(x.flatten(-k), y.flatten(-k))
 
     def _constant_value(self, name: str) -> Tensor:
         """The denotation of the constant *name*."""
@@ -804,6 +823,11 @@ class Interpretation(torch.nn.Module):
 
         def _val_label(name: str) -> str:
             val = self._get_grounding(name)
+            pred = sig.predicates.get(name)
+            if val is None and pred is not None and pred.equality:
+                typ = _resolve_sort_type(pred.input_sorts[0], self)
+                if typ is not None and typ.equality is not None:
+                    return f"(equality of type {typ.name})"
             if val is None:
                 missing.append(name)
                 return "(not grounded)"

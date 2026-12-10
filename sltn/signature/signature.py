@@ -293,6 +293,13 @@ class Signature:
     ) -> PredicateSymbol:
         self._check_name(name, "predicate", infix=kwargs.get("infix", False))
         self._check_infix_arity(name, len(input_sorts or ()), kwargs.get("infix", False))
+        if kwargs.get("equality", False):
+            sorts = self._resolve_sorts(input_sorts)
+            if len(sorts) != 2 or sorts[0] is not sorts[1] or input_dims or output_dims:
+                raise ValueError(
+                    f"Equality predicate '{name}' must take two arguments of the same sort "
+                    f"and no structural dimensions, got {[s.name for s in sorts]}."
+                )
         self._warn_if_redeclared(name, "predicate")
         p = PredicateSymbol(
             name=name,

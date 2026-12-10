@@ -45,6 +45,7 @@ from sltn.interpretation.core.type import (
     PositiveReal,
     Real,
     Type,
+    categorical_type,
     product_type,
 )
 from sltn.signature import (
@@ -73,6 +74,7 @@ __all__ = [  # noqa: RUF022 -- grouped by topic, as in the comments below
     "Int",
     "PositiveReal",
     "Complex",
+    "categorical_type",
     "product_type",
     # Signature
     "Symbol",
