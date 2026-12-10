@@ -409,6 +409,10 @@ class Logic:
         )
         result._threshold = self._threshold
         result._signature = self._signature
+        # The default structural operators already built, with any setting assigned to them,
+        # are kept when they were built with the same stable and eps.
+        if (stable, eps) == (self.stable, self.eps):
+            result._struct_defaults = dict(self._struct_defaults)
         return result
 
     @classmethod

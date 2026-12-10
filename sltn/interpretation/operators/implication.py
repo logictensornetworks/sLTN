@@ -123,24 +123,3 @@ class Equiv(BinaryConnectiveOperator):
         op1 = self.implies_op(x, y)
         op2 = self.implies_op(y, x)
         return self.and_op(op1, op2)
-
-
-@fuzzy_operator
-class EquivSimilarity(BinaryConnectiveOperator):
-    """
-    Equivalence based on absolute difference: 1 - |x - y|.
-    This operator has the benefit of non-vanishing gradients, which can
-    be helpful during training.
-    """
-    p: float = 1
-    stable: bool = DEFAULT_STABLE
-    eps: float = DEFAULT_EPS
-
-    def __call__(self, x, y, stable=None) -> torch.Tensor:
-        return stable_call(self, stable, x, y)
-
-    def _formula(self, x, y, *, stable):
-        diff = torch.abs(x - y)
-        if stable:
-            diff = pi_0(diff, self.eps)
-        return 1.0 - torch.pow(diff, self.p)

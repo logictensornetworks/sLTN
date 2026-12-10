@@ -237,6 +237,37 @@ def test_deepcopy_clones_tensors(simple_interp, simple_sig):
     assert orig.data_ptr() != copy.data_ptr()
 
 
+def test_copies_keep_the_settings_of_default_structural_quantifiers(simple_sig, simple_interp):
+    simple_sig.dimension("T")
+    simple_interp.logic["∀,T"].p = 4
+    assert simple_interp.copy().logic["∀,T"].p == 4
+    assert simple_interp.with_updates().logic["∀,T"].p == 4
+    assert simple_interp.deepcopy().logic["∀,T"].p == 4
+
+
+def test_deepcopy_clones_the_logic_operators(simple_interp):
+    deep = simple_interp.deepcopy()
+    assert deep.logic.Forall is not simple_interp.logic.Forall
+    assert deep.logic._signature is simple_interp.signature
+    deep.logic.Forall.p = 7
+    assert simple_interp.logic.Forall.p == 2
+    assert torch.equal(deep("forall x: P(x)").value.detach(),
+                       simple_interp.with_updates(logic=Logic(Forall=fuzzy_ops.AggregPMeanError(p=7)))(
+                           "forall x: P(x)").value.detach())
+
+
+def test_classical_threshold_keeps_the_dtype(simple_sig, simple_interp):
+    interp = simple_interp.with_updates(logic=Logic.classical())
+    interp[simple_sig.variables["x"]] = torch.rand(5, 1, dtype=torch.float64)
+    assert interp("P(x)").value.dtype == torch.float64
+
+
+def test_sum_form_quantifier_over_an_empty_batch(simple_sig, simple_interp):
+    interp = simple_interp.with_updates(logic=Logic(Forall=fuzzy_ops.AggregLuk()))
+    interp[simple_sig.variables["x"]] = torch.rand(0, 1)
+    assert interp("forall y: (P(x) & P(y))").value.shape == (0, 1)
+
+
 # ---------------------------------------------------------------------------
 # with_updates
 # ---------------------------------------------------------------------------

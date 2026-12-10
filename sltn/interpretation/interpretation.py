@@ -223,7 +223,8 @@ class Interpretation(torch.nn.Module):
         logic: Logic | None = None,
     ) -> Interpretation:
         """New interpretation grounded with *overrides*, with logic, device, cache and
-        validation settings and train/eval mode copied from self (unless *logic* is given). The Logic is copied, not shared."""
+        validation settings and train/eval mode copied from self (unless *logic* is given). The
+        new interpretation has its own Logic, holding the same operators."""
         new = Interpretation(self.signature)
         new.training = self.training
         new._device = self._device
@@ -551,8 +552,9 @@ class Interpretation(torch.nn.Module):
         thr = self._logic._threshold
         if thr is None or tensor.domain_type != Bool:
             return tensor
+        dtype = tensor.value.dtype if tensor.value.is_floating_point() else torch.get_default_dtype()
         return Tensor(
-            value=(tensor.value >= thr).float(),
+            value=(tensor.value >= thr).to(dtype),
             axes=tensor.axes,
             domain_type=tensor.domain_type,
         )
@@ -759,9 +761,10 @@ class Interpretation(torch.nn.Module):
         return self.with_updates()
 
     def deepcopy(self) -> Interpretation:
-        """Return a deep copy where all tensors and modules are independently cloned.
-        A module bound to several symbols stays shared in the copy."""
-        memo: dict = {}
+        """Return a deep copy where all tensors, modules and logic operators are independently
+        cloned. A module bound to several symbols stays shared in the copy, and the copy has
+        the same signature."""
+        memo: dict = {id(self.signature): self.signature}
         new_overrides: dict[str, Any] = {}
         for k, v in self._groundings().items():
             if isinstance(v, (torch.nn.Module, torch.nn.Parameter)):
@@ -770,7 +773,7 @@ class Interpretation(torch.nn.Module):
                 new_overrides[k] = v.clone()
             else:
                 new_overrides[k] = v
-        return self._derive(new_overrides)
+        return self._derive(new_overrides, logic=copy.deepcopy(self._logic, memo))
 
     def __copy__(self) -> Interpretation:
         return self.copy()

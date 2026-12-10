@@ -178,21 +178,38 @@ def test_implies_luk_matches_definition() -> None:
     assert torch.allclose(op(x, y), expected)
 
 
-def test_equiv_similarity_matches_definition() -> None:
-    op = fuzzy_ops.EquivSimilarity(p=1, stable=False)
-    x = torch.tensor([0.2, 0.8, 0.5])
-    y = torch.tensor([0.5, 0.8, 0.1])
+def test_product_gradient_where_all_arguments_are_one() -> None:
+    for stable in (True, False):
+        x = torch.ones(4, requires_grad=True)
+        fuzzy_ops.AggregProd(stable=stable)(x).backward()
+        assert torch.allclose(x.grad, torch.ones(4))
+    x = torch.zeros(3, requires_grad=True)
+    fuzzy_ops.AggregProbSum()(x).backward()
+    assert torch.allclose(x.grad, torch.ones(3))
 
-    expected = 1.0 - torch.abs(x - y)
-    assert torch.allclose(op(x, y), expected)
+
+def test_product_is_computed_directly() -> None:
+    # The gradient at an argument 0 is the product of the others, also without stable.
+    x = torch.tensor([0., .5, .8], requires_grad=True)
+    fuzzy_ops.AggregProd(stable=False)(x).backward()
+    assert torch.allclose(x.grad, torch.tensor([.4, 0., 0.]))
+    # Aczel-Alsina with p = 1 is the product, over several dimensions and with a soft mask.
+    x = torch.rand(3, 4, 5)
+    w = torch.rand(3, 4, 5) * (torch.rand(3, 4, 5) > .3)
+    for kwargs in ({"dim": (0, 2)}, {"dim": -1, "keepdim": True}, {"dim": -1, "mask": w}):
+        assert torch.allclose(fuzzy_ops.AggregAczelAlsina(p=1)(x, **kwargs), fuzzy_ops.AggregProd()(x, **kwargs))
+    assert torch.allclose(fuzzy_ops.AggregProd(stable=False)(x, dim=-1, mask=w), (x ** w).prod(-1))
+    # A soft weight at an argument 0 gives a finite gradient.
+    x = torch.tensor([0., .5], requires_grad=True)
+    fuzzy_ops.AggregProd(stable=False)(x, mask=torch.tensor([.5, 1.])).backward()
+    assert torch.isfinite(x.grad).all()
 
 
-def test_equiv_similarity_is_symmetric() -> None:
-    op = fuzzy_ops.EquivSimilarity(p=2, stable=True)
-    x = torch.tensor([0.1, 0.9])
-    y = torch.tensor([0.7, 0.2])
-
-    assert torch.allclose(op(x, y), op(y, x))
+def test_k_below_one_is_rejected_when_assigned() -> None:
+    agg = fuzzy_ops.AggregMax(k=2)
+    agg.k = 0
+    with pytest.raises(ValueError, match="k must be at least 1"):
+        agg(torch.rand(3))
 
 
 # ---------------------------------------------------------------------------

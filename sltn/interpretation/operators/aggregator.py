@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from abc import abstractmethod
 
 import torch
@@ -32,6 +33,8 @@ class AggregMin(AggregationOperator):
             raise ValueError(f"k must be at least 1, got {self.k}.")
 
     def __call__(self, xs, dim=None, keepdim=False, mask=None):
+        if self.k < 1:
+            raise ValueError(f"k must be at least 1, got {self.k}.")
         dims = list(range(xs.ndim)) if dim is None else [dim] if isinstance(dim, int) else list(dim)
         dims = sorted(d % xs.ndim for d in dims)
         kept = [d for d in range(xs.ndim) if d not in dims]
@@ -128,7 +131,8 @@ class AggregGenerated(AggregationOperator):
             if self.mean:
                 return self._h_inv(torch.mean(h, dim=dim, keepdim=keepdim), stable)
             h_sum = torch.sum(h, dim=dim, keepdim=keepdim)
-            n = h.numel() // h_sum.numel()   # entries per result
+            dims = range(h.ndim) if dim is None else [dim] if isinstance(dim, int) else dim
+            n = math.prod(h.shape[d] for d in dims)   # entries per result
             return self._h_inv(self._sum_form(h_sum, n), stable)
         xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
         # A left-out entry is replaced by 1, the neutral element, and adds nothing.
@@ -368,6 +372,27 @@ class AggregMax(AggregDual):
         return f"AggregMax(k={self.k})"
 
 
+def _product(xs, dim, keepdim, mask):
+    """``prod_i x_i ** w_i`` over *dim*: an entry of weight 0 counts as 1, an entry of
+    weight 1 as itself."""
+    if mask is not None:
+        xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
+        positive = xs > 0
+        # x ** w for a weight strictly between 0 and 1 has an infinite slope at x = 0; the
+        # power is taken on positive bases only, and is 0 at x = 0.
+        base = torch.where(positive, xs, torch.ones_like(xs))
+        soft = torch.where(positive, base ** w, torch.zeros_like(xs))
+        xs = torch.where(w == 0, torch.ones_like(xs), torch.where(w == 1, xs, soft))
+    dims = tuple(range(xs.ndim)) if dim is None else (dim,) if isinstance(dim, int) else tuple(dim)
+    dims = tuple(sorted(d % xs.ndim for d in dims)) if xs.ndim else ()
+    kept = [xs.shape[d] for d in range(xs.ndim) if d not in dims]
+    flat = xs.movedim(dims, tuple(range(xs.ndim - len(dims), xs.ndim))).reshape(*kept, -1)
+    out = flat.prod(-1)
+    if keepdim:
+        out = out.reshape([1 if d in dims else xs.shape[d] for d in range(xs.ndim)])
+    return out
+
+
 @fuzzy_operator
 class AggregAczelAlsina(AggregationOperator):
     """Aczél–Alsina fuzzy aggregation, ``exp(-(sum_i (-log x_i) ** p) ** (1 / p))``: the
@@ -389,7 +414,7 @@ class AggregAczelAlsina(AggregationOperator):
     stable : bool
         If ``True``, the gradient is taken on inputs mapped to ``[eps, 1]`` by
         :func:`pi_0`, so that it stays finite at 0; the value is exact (see
-        :func:`stable_call`). Otherwise an argument 0 receives no gradient.
+        :func:`stable_call`). Otherwise, for ``p > 1``, an argument 0 receives no gradient.
     eps : float
         Shift used by :func:`pi_0` when *stable* is ``True``.
     """
@@ -406,6 +431,8 @@ class AggregAczelAlsina(AggregationOperator):
         p = self.p
         if stable:
             xs = pi_0(xs, self.eps)
+        if p == 1:
+            return _product(xs, dim, keepdim, mask)
         u = -torch.log(xs.clamp_min(torch.finfo(xs.dtype).tiny))
         zero = xs == 0   # -log 0 is infinite: an argument 0 makes the value 0
         w = None
@@ -462,8 +489,9 @@ class AggregProd(AggregAczelAlsina):
     arguments, a ∀, and :class:`AggregAczelAlsina` with ``p = 1``. Its value decreases with
     the number of arguments. With a mask it is ``prod_i x_i ** w_i``.
 
-    ``stable`` and ``eps`` are those of :class:`AggregAczelAlsina`. Without ``stable``, an
-    argument at exactly 0 gives no gradient, since the product is computed from logarithms.
+    ``stable`` and ``eps`` are those of :class:`AggregAczelAlsina`. The product is computed
+    directly, so its gradient is the product of the other arguments everywhere, at 0 and at
+    1 included.
     """
     __slots__ = ()
 

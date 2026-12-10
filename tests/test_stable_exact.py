@@ -19,7 +19,6 @@ BINARY = {
     "ImpliesReichenbach": ops.ImpliesReichenbach(),
     "ImpliesGoguen": ops.ImpliesGoguen(),
     "ImpliesLuk": ops.ImpliesLuk(),
-    "EquivSimilarity p=0.5": ops.EquivSimilarity(p=0.5),
 }
 AGGREGATORS = {
     "AggregProd": ops.AggregProd(),
@@ -38,7 +37,6 @@ CLASSICAL_BINARY = {
     "AndLuk": lambda a, b: a and b, "OrProbSum": lambda a, b: a or b,
     "OrAczelAlsina": lambda a, b: a or b, "ImpliesReichenbach": lambda a, b: (not a) or b,
     "ImpliesGoguen": lambda a, b: (not a) or b, "ImpliesLuk": lambda a, b: (not a) or b,
-    "EquivSimilarity p=0.5": lambda a, b: a == b,
 }
 CLASSICAL_AGGREGATORS = {
     "AggregProd": all, "AggregAczelAlsina": all, "AggregGeometricMean": all,

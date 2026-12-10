@@ -12,7 +12,7 @@ Connectives:
   - :mod:`.negation`     — Not: NotStandard, NotGodel
   - :mod:`.implication`  — Implies: ImpliesKleeneDienes, ImpliesGodel, ImpliesReichenbach,
                            ImpliesGoguen, ImpliesLuk, ImpliesDual (¬(A ∧ ¬B) from any And/Not);
-                           equivalence: Equiv, EquivSimilarity
+                           equivalence: Equiv
 
 Aggregation:
   - :mod:`.aggregator`   — AggregMin, AggregMax, AggregGeometricMean, AggregPMean, AggregPMeanError,
@@ -70,7 +70,6 @@ from .disjunction import (
 )
 from .implication import (
     Equiv,
-    EquivSimilarity,
     ImpliesDual,
     ImpliesGodel,
     ImpliesGoguen,
@@ -116,7 +115,6 @@ __all__ = [
     "CountProbabilistic",
     "CountingSemantics",
     "Equiv",
-    "EquivSimilarity",
     "ImpliesDual",
     "ImpliesGodel",
     "ImpliesGoguen",
