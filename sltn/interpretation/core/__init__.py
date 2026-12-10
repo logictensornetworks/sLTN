@@ -10,6 +10,7 @@ from .type import (
     Real,
     Type,
     product_type,
+    simplex_type,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "Tensor",
     "Type",
     "product_type",
+    "simplex_type",
 ]

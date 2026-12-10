@@ -3,7 +3,7 @@ sltn.interpretation.core.type — Type system for tensor domain shapes and const
 """
 from __future__ import annotations
 
-__all__ = ["Bool", "Complex", "Int", "PositiveReal", "Real", "Type", "product_type"]
+__all__ = ["Bool", "Complex", "Int", "PositiveReal", "Real", "Type", "product_type", "simplex_type"]
 
 from collections.abc import Callable
 
@@ -110,6 +110,31 @@ Complex = Type(name="Complex",
                shape=(1,),
                constraint=_is_complex,
                axis_names=["complex"])
+
+
+def _is_on_simplex(x: torch.Tensor) -> bool:
+    # Entries in [0, 1] summing to 1 over the last axis, up to float32 rounding (a softmax
+    # over n classes is off by a few units of 1e-7 per class); one device sync.
+    tolerance = 1e-5 * x.shape[-1]
+    return bool((((x >= 0) & (x <= 1)).all(-1) & ((x.sum(-1) - 1).abs() <= tolerance)).all())
+
+
+def simplex_type(name: str, n: int, axis_name: str | None = None) -> Type:
+    """A :class:`Type` whose values lie on the simplex: entries in ``[0, 1]`` that sum to 1
+    over the last axis, the degrees of membership of a fuzzy partition (Ruspini) of *n*
+    classes, such as the output of a softmax or a one-hot vector.
+
+    Parameters
+    ----------
+    name : str
+        Name of the type.
+    n : int
+        Number of values, the size of the feature axis.
+    axis_name : str, optional
+        Name of the feature axis; ``name.lower()`` by default.
+    """
+    return Type(name=name, shape=(n,), constraint=_is_on_simplex,
+                axis_names=[axis_name if axis_name is not None else name.lower()])
 
 
 def product_type(

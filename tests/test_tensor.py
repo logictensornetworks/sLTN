@@ -2,7 +2,17 @@
 import pytest
 import torch
 
-from sltn import Axis, Bool, Real, Tensor, Type, product_type
+from sltn import (
+    Axis,
+    Bool,
+    Interpretation,
+    Real,
+    Signature,
+    Tensor,
+    Type,
+    product_type,
+    simplex_type,
+)
 
 
 def _variable(name, value):
@@ -371,3 +381,32 @@ def test_selection_out_of_range_names_the_axis():
     assert t.select("d", -4).value.shape == (2, 1)
     with pytest.raises(IndexError, match=r"\[d=4\] is out of range: axis 'd' has 4 position"):
         t.select("d", 4)
+
+
+def test_simplex_type_accepts_points_of_the_simplex_and_rejects_the_rest():
+    t = simplex_type("Class", 100)
+    assert t.shape == (100,) and t.axis_names == ["class"]
+    assert simplex_type("Class", 5, axis_name="label").axis_names == ["label"]
+    torch.manual_seed(0)
+    t.validate(torch.softmax(10 * torch.randn(64, 100), -1))   # float32 rounding is accepted
+    t.validate(torch.eye(100))
+    for bad in (torch.full((2, 100), 0.02), torch.rand(2, 100), torch.eye(100) - 0.01 * torch.eye(100)[0],
+                torch.full((1, 100), float("nan"))):
+        with pytest.raises(ValueError, match="constraints of type 'Class'"):
+            t.validate(bad)
+
+
+def test_simplex_type_checks_what_a_function_returns():
+    sig = Signature("d")
+    sig.sort("Image")
+    sig.sort("Class")
+    sig.variable("x", "Image")
+    sig.function("class_of", ["Image"], "Class")
+    sig.predicate("P", ["Class"])
+    interp = Interpretation(sig, Image=Type("Image", shape=(4,)), Class=simplex_type("Class", 3),
+                            x=torch.rand(5, 4), P=lambda c: c[..., :1])
+    interp["class_of"] = lambda v: torch.softmax(v[..., :3], -1)
+    interp("forall x: P(class_of(x))")
+    interp["class_of"] = lambda v: v[..., :3]
+    with pytest.raises(ValueError, match="constraints of type 'Class'"):
+        interp("forall x: P(class_of(x))")
