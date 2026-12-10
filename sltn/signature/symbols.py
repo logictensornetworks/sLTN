@@ -60,8 +60,6 @@ def _call_details(sym) -> str:
         parts.append(f"output_dims=[{', '.join(d.name for d in sym.output_dims)}]")
     if sym.infix:
         parts.append("infix")
-    if getattr(sym, "equality", False):
-        parts.append("equality")
     return f"  ({', '.join(parts)})" if parts else ""
 
 
@@ -287,9 +285,6 @@ class PredicateSymbol(Symbol):
 
     Bind a callable via :class:`~sltn.interpretation.Interpretation`:
     ``interp[P] = nn.Module_or_lambda``.  The callable must return values in ``[0, 1]``.
-    A predicate declared with ``equality=True`` takes two arguments of the same sort and,
-    left without a grounding, is grounded by the equality of that sort's
-    :class:`~sltn.Type`.
     """
 
     def __init__(
@@ -299,14 +294,12 @@ class PredicateSymbol(Symbol):
         input_dims: Sequence[Dimension] | None = None,
         output_dims: Sequence[Dimension] | None = None,
         infix: bool = False,
-        equality: bool = False,
     ) -> None:
         super().__init__(name)
         self.input_sorts: list[Sort]      = list(input_sorts or [])
         self.input_dims:  list[Dimension] = list(input_dims or [])
         self.output_dims: list[Dimension] = list(output_dims or [])
         self.infix: bool = infix
-        self.equality: bool = equality
 
     def sig_line(self) -> str:
         lhs = " x ".join(s.name for s in self.input_sorts) or "ε"

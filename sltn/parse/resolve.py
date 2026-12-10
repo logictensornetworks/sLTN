@@ -37,6 +37,7 @@ from sltn.fol.term import (
     _CallTerm,
     _NameTerm,
 )
+from sltn.parse.checks import sort_name
 from sltn.signature.symbols import (
     ConstantSymbol,
     StructuralVariableSymbol,
@@ -233,6 +234,16 @@ def resolve_names(node: Formula | Term, sig: Signature) -> Formula | Term:
                 f"Function '{node.symbol}' is not declared in signature '{sig.name}'. "
                 f"Available functions: {list(sig.functions)}."
             )
+
+        case _CallFormula() if node.symbol == "=":
+            left, right = map(r, node.args)
+            sorts = [sort_name(left), sort_name(right)]
+            if None in sorts or sorts[0] != sorts[1]:
+                raise TypeError(
+                    f"'{left} = {right}' compares terms of sorts {sorts}; the equality takes "
+                    f"two terms of the same sort."
+                )
+            return AtomicFormula(sig.equality_predicate(sorts[0]), left, right)
 
         case _CallFormula() if node.symbol in sig.predicates:
             pred = sig.predicates[node.symbol]

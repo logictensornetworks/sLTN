@@ -14,7 +14,8 @@ Connectives:
                            ImpliesGoguen, ImpliesLuk, ImpliesDual (¬(A ∧ ¬B) from any And/Not);
                            equivalence: Equiv
   - :mod:`.equality`     — equalities between values of a type: EqualityLaplacian,
-                           EqualityGaussian, EqualitySimplexCosine
+                           EqualityGaussian, EqualitySimplexCosine, EqualityCosine,
+                           EqualityLukasiewicz, EqualityCrisp, EqualityRatio
 
 Aggregation:
   - :mod:`.aggregator`   — AggregMin, AggregMax, AggregGeometricMean, AggregPMean, AggregPMeanError,
@@ -71,8 +72,12 @@ from .disjunction import (
     XOrClassical,
 )
 from .equality import (
+    EqualityCosine,
+    EqualityCrisp,
     EqualityGaussian,
     EqualityLaplacian,
+    EqualityLukasiewicz,
+    EqualityRatio,
     EqualitySimplexCosine,
 )
 from .implication import (
@@ -121,8 +126,12 @@ __all__ = [
     "CountLukasiewicz",
     "CountProbabilistic",
     "CountingSemantics",
+    "EqualityCosine",
+    "EqualityCrisp",
     "EqualityGaussian",
     "EqualityLaplacian",
+    "EqualityLukasiewicz",
+    "EqualityRatio",
     "EqualitySimplexCosine",
     "Equiv",
     "ImpliesDual",

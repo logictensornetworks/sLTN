@@ -11,6 +11,7 @@ from .type import (
     Type,
     categorical_type,
     product_type,
+    unit_type,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "Type",
     "categorical_type",
     "product_type",
+    "unit_type",
 ]

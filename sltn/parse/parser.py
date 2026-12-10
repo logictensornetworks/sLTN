@@ -17,7 +17,8 @@ Binding, loosest first:
   ``or`` ∨            right
   ``&`` and ∧         right
   ``not`` ~ ¬         prefix
-  infix predicates    non-associative         declared with ``infix=True``
+  infix predicates    non-associative         declared with ``infix=True``, and the
+                                              built-in equality ``a = b``
   infix functions     left (one level)        declared with ``infix=True``
   postfix             ``f(args)``, annotation ``[t, u]``, selection ``[t=k]``
   ==================  ======================  ===================================
@@ -145,6 +146,8 @@ class _Parser:
         return tree
 
     def _bp(self, tok: Token) -> int:
+        if tok.kind == "=":   # the built-in equality; a selection [t=k] never reaches here
+            return _PRED
         if tok.kind == "OP":
             return _PRED if self._infix[tok.text] == "pred" else _FN
         return _CONNECTIVE_BP.get(tok.kind, 0)
@@ -154,7 +157,7 @@ class _Parser:
         while (bp := self._bp(self._peek())) > min_bp:
             tok = self._next()
             right = self._expr(bp - 1 if bp in _RIGHT_ASSOC else bp)
-            left = _Op(tok.text if tok.kind == "OP" else tok.kind, [left, right])
+            left = _Op(tok.text if tok.kind in ("OP", "=") else tok.kind, [left, right])
             if bp in _NON_ASSOC and self._bp(self._peek()) == bp:
                 raise self._error(_NON_ASSOC[bp])
         return left
@@ -273,7 +276,7 @@ class _Classifier:
         match n:
             case _Call() if n.name not in self._terms:
                 return _CallFormula(n.name, [self.term(a) for a in n.args], output_axes=n.axes)
-            case _Op() if self._infix.get(n.op) == "pred":
+            case _Op() if self._infix.get(n.op) == "pred" or n.op == "=":
                 return _CallFormula(n.op, [self.term(a) for a in n.args])
             case _Op(op="not"):
                 return Not(self.formula(n.args[0]))

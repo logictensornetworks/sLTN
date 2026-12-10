@@ -708,9 +708,9 @@ class Interpretation(torch.nn.Module):
         *output_axes* name the ``output_dims`` of *sym* in this call (``f(x)[t1]``); a node
         built by hand may leave them ``None``, and the names of the dimensions are used.
         """
+        if sym.name == "=":   # the built-in equality: '=' is reserved and never grounded
+            return _SymbolProxy(sym, self._type_equality(sym), self, structural_axes_override=output_axes)
         grounding = self._get_grounding(sym.name)
-        if grounding is None and getattr(sym, "equality", False):
-            grounding = self._type_equality(sym)
         if grounding is None:
             kind = "Predicate" if isinstance(sym, PredicateSymbol) else "Function"
             raise RuntimeError(
@@ -720,16 +720,15 @@ class Interpretation(torch.nn.Module):
         return _SymbolProxy(sym, grounding, self, structural_axes_override=output_axes)
 
     def _type_equality(self, sym: PredicateSymbol):
-        """The equality of the Type of the sort of the equality predicate *sym*, applied with
-        the feature axes flattened into one."""
+        """The equality of the Type of the sort compared by the built-in equality *sym*,
+        applied with the feature axes flattened into one."""
         sort = sym.input_sorts[0]
         typ = _resolve_sort_type(sort, self)
         equality = typ.equality if typ is not None else None
         if equality is None:
             raise RuntimeError(
-                f"Equality predicate '{sym.name}' has no grounding, and the Type of sort "
-                f"'{sort.name}' has no equality. Ground it with 'interp[{sym.name!r}] = callable', "
-                f"or give the Type one with Type(..., equality=...)."
+                f"'=' compares terms of sort '{sort.name}', whose Type has no equality. "
+                f"Give it one with Type(..., equality=...)."
             )
         k = len(typ.shape)
         if k == 1:
@@ -823,11 +822,6 @@ class Interpretation(torch.nn.Module):
 
         def _val_label(name: str) -> str:
             val = self._get_grounding(name)
-            pred = sig.predicates.get(name)
-            if val is None and pred is not None and pred.equality:
-                typ = _resolve_sort_type(pred.input_sorts[0], self)
-                if typ is not None and typ.equality is not None:
-                    return f"(equality of type {typ.name})"
             if val is None:
                 missing.append(name)
                 return "(not grounded)"

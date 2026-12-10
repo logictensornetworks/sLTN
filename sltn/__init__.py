@@ -47,6 +47,7 @@ from sltn.interpretation.core.type import (
     Type,
     categorical_type,
     product_type,
+    unit_type,
 )
 from sltn.signature import (
     ConstantSymbol,
@@ -76,6 +77,7 @@ __all__ = [  # noqa: RUF022 -- grouped by topic, as in the comments below
     "Complex",
     "categorical_type",
     "product_type",
+    "unit_type",
     # Signature
     "Symbol",
     "Sort",

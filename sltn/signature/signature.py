@@ -75,10 +75,21 @@ class Signature:
         self._variables_aliases:        dict[str, str] = {}
         self._structural_variables_aliases: dict[str, str] = {}
         self._definitions: dict[str, Definition] = {}
+        self._equalities: dict[str, PredicateSymbol] = {}
 
         # Pre-declare standard sorts; their tensor-level Type is bound by Interpretation.
         self.sort("Bool")
         self.sort("Real")
+
+    def equality_predicate(self, sort: str | Sort) -> PredicateSymbol:
+        """The built-in equality ``a = b`` between two terms of *sort*: an infix predicate
+        named ``=``, grounded by the equality of the sort's :class:`~sltn.Type`."""
+        sort = self._resolve_sort(sort)
+        pred = self._equalities.get(sort.name)
+        if pred is None or pred.input_sorts[0] is not sort:
+            pred = PredicateSymbol("=", [sort, sort], infix=True)
+            self._equalities[sort.name] = pred
+        return pred
 
     # Private name-resolution helpers
     def _resolve_sort(self, sort: str | Sort) -> Sort:
@@ -293,13 +304,6 @@ class Signature:
     ) -> PredicateSymbol:
         self._check_name(name, "predicate", infix=kwargs.get("infix", False))
         self._check_infix_arity(name, len(input_sorts or ()), kwargs.get("infix", False))
-        if kwargs.get("equality", False):
-            sorts = self._resolve_sorts(input_sorts)
-            if len(sorts) != 2 or sorts[0] is not sorts[1] or input_dims or output_dims:
-                raise ValueError(
-                    f"Equality predicate '{name}' must take two arguments of the same sort "
-                    f"and no structural dimensions, got {[s.name for s in sorts]}."
-                )
         self._warn_if_redeclared(name, "predicate")
         p = PredicateSymbol(
             name=name,

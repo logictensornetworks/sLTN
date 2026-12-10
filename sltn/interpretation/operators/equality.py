@@ -131,3 +131,22 @@ class EqualityRatio:
 
     def __call__(self, x, y) -> torch.Tensor:
         return (torch.minimum(x, y) / torch.maximum(x, y)).prod(-1, keepdim=True)
+
+
+@fuzzy_operator
+class EqualityCosine:
+    """``(1 + cos(x, y)) / 2``, for directions such as normalised embeddings (see
+    :func:`~sltn.unit_type`).
+
+    Half the constant kernel plus half the cosine kernel: a kernel with ``k(x, x) = 1``, so
+    transitive for :class:`AndCos`, and not for the product or :class:`AndLuk` in general.
+    It is 1 for the same direction, 1/2 for orthogonal ones and 0 for opposite ones, needs
+    no scale, and is smooth. The vectors are normalised before the cosine is taken.
+    """
+
+    def __call__(self, x, y) -> torch.Tensor:
+        tiny = torch.finfo(x.dtype).tiny
+        cos = (x * y).sum(-1, keepdim=True) / (
+            torch.linalg.vector_norm(x, dim=-1, keepdim=True).clamp_min(tiny)
+            * torch.linalg.vector_norm(y, dim=-1, keepdim=True).clamp_min(tiny))
+        return ((1. + cos) / 2.).clamp(0., 1.)
