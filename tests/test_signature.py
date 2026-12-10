@@ -88,8 +88,7 @@ def _alias_rule_sig():
 ], ids=["constant", "predicate", "function", "sort", "dimension", "relation", "definition",
         "variable", "structural variable"])
 def test_names_of_aliases_are_reserved_for_every_kind(declare):
-    # Only variables were checked: a constant 'x1' was accepted next to the variable 'x',
-    # and then 'x1' could no longer be used as an alias of 'x'.
+    # 'x1' is an alias of the variable 'x', so no symbol of any kind may take that name.
     sig = _alias_rule_sig()
     with pytest.raises(ValueError, match="is reserved as an alias of the variable"):
         declare(sig)
@@ -656,7 +655,7 @@ def test_parse_term_keeps_terms_and_formula_arguments(kinds_sig):
     ("forall x: P(h(next))", "'next' is a structural relation; apply it to structural variables"),
 ])
 def test_bare_names_of_declared_symbols_get_accurate_errors(kinds_sig, src, msg):
-    # These names are declared; the error used to say they were not.
+    # These names are declared, and the error says what each one is.
     with pytest.raises(TypeError, match=re.escape(msg)):
         kinds_sig.parse(src)
 

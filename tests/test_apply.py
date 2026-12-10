@@ -135,7 +135,7 @@ def test_apply_quantifier_vacuous_axis_uses_identity_value():
 
 _EMPTY_GUARD_OPS = [
     fuzzy_ops.AggregPMean(p=2), fuzzy_ops.AggregPMean(p=0.5), fuzzy_ops.AggregPMean(p=0),
-    fuzzy_ops.AggregPMean(p=-1), fuzzy_ops.AggregPMeanError(p=2), fuzzy_ops.AggregMin(),
+    fuzzy_ops.AggregAczelAlsina(p=2), fuzzy_ops.AggregPMeanError(p=2), fuzzy_ops.AggregMin(),
 ]
 
 

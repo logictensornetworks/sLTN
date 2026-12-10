@@ -109,7 +109,7 @@ def test_torch_save_load_round_trip(tmp_path):
 def test_load_state_dict_names_missing_symbol(tmp_path):
     src = _interp()
     dst = _interp()
-    dst["A"] = lambda v: torch.sigmoid(v.sum(-1, keepdim=True))   # A no longer a module
+    dst["A"] = lambda v: torch.sigmoid(v.sum(-1, keepdim=True))   # A is a plain function, without parameters
     with pytest.raises(RuntimeError, match=r"Unexpected key\(s\).*A\.0\.weight"):
         dst.load_state_dict(src.state_dict())
 

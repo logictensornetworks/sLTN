@@ -42,7 +42,6 @@ from sltn.fol.term import (
     Variable,
     _NameTerm,
 )
-from sltn.fol.walk import _child_nodes
 from sltn.interpretation.apply import (
     apply_connective,
     apply_quantifier,
@@ -116,23 +115,6 @@ _NAME_TOKEN = re.compile(r"[^\W\d]\w*'*")
 # Axis names of variables fixed by enclosing diagonal quantifiers: inside 'forall (x, y)',
 # x and y share the axis '(x,y)'. A variable that is not in the assignment keeps its own axis.
 Assignment = dict[str, str]
-
-# Nodes that apply connectives: a guard evaluates them with the exact operators.
-_CONNECTIVE_NODES = (Not, And, Or, Implies, Equivalent, _BoundFormula, KB)
-
-
-def _depends_on_guard(node: Any) -> bool:
-    """Whether *node* contains a connective, so its value differs inside a guard.
-
-    Atoms and terms without one, such as the networks, have the same value in a
-    guard and in a body, and are evaluated once for both. Remembered on the node.
-    """
-    known = node.__dict__.get("_depends_on_guard")
-    if known is None:
-        known = isinstance(node, _CONNECTIVE_NODES) or any(map(_depends_on_guard, _child_nodes(node)))
-        node.__dict__["_depends_on_guard"] = known
-    return known
-
 
 _REG_PREFIX = "g_"
 _REG_PATH = "_grounded." + _REG_PREFIX
@@ -220,9 +202,6 @@ class Interpretation(torch.nn.Module):
         # Per-call sub-formula cache and variable groundings; set only during forward().
         self._eval_cache: dict | None = None
         self._eval_vars: dict | None = None
-        # True while a quantifier's guard is evaluated: connectives then use
-        # their exact operators (see apply._exact).
-        self._in_guard: bool = False
 
         # Toggle memoisation on/off (default: on).
         self.use_cache: bool = True
@@ -431,8 +410,8 @@ class Interpretation(torch.nn.Module):
     def _eval(self, node: Any, asgn: Assignment) -> Tensor:
         """Evaluate *node* (Term or Formula) under this interpretation.
 
-        Results are cached (keyed on node repr up to the names of its axes, and guard
-        mode) when ``self._eval_cache`` is set by :meth:`forward`, and Type constraints
+        Results are cached (keyed on node repr up to the names of its axes) when
+        ``self._eval_cache`` is set by :meth:`forward`, and Type constraints
         are checked as set by :attr:`validate_type_constraint`.
         """
         cache = self._eval_cache
@@ -441,7 +420,6 @@ class Interpretation(torch.nn.Module):
             if canonical is None or canonical[0] is not self.signature:
                 canonical = node.__dict__['_cache_canonical'] = (self.signature, *self._canonical_repr(node))
             _, node_repr, structural, variables = canonical
-            in_guard = self._in_guard and _depends_on_guard(node)
             # Nodes of the same type with equal reprs share one result, so a node's repr
             # must show everything that affects its denotation (annotations, selections,
             # output axes). The type separates e.g. g(x) as a formula from g(x) as a term.
@@ -453,7 +431,7 @@ class Interpretation(torch.nn.Module):
             axes = tuple(asgn.get(v, v) for v in variables)
             shared = tuple(axes.index(a) for a in axes)
             names = structural + axes
-            key = (type(node), node_repr, shared, in_guard)
+            key = (type(node), node_repr, shared)
             hit = cache.get(key)
             if hit is not None:
                 out, cached_names = hit
@@ -546,14 +524,12 @@ class Interpretation(torch.nn.Module):
             case AtomicFormula():
                 return self._apply_threshold(self._eval_atomic(node, asgn))
             case Not():
-                return apply_connective(self.logic.Not, self._eval(node.operand, asgn),
-                                        exact=self._in_guard)
+                return apply_connective(self.logic.Not, self._eval(node.operand, asgn))
             case And() | Or() | Implies() | Equivalent():
                 return apply_connective(
                     getattr(self.logic, node.op_attr),
                     self._eval(node.left, asgn),
                     self._eval(node.right, asgn),
-                    exact=self._in_guard,
                 )
             case KB():
                 results = [self._eval(clause, asgn) for clause in node.clauses]
@@ -586,20 +562,6 @@ class Interpretation(torch.nn.Module):
         evaluated = [self._eval(arg, asgn) for arg in node.args]
         return fn(*evaluated)
 
-    def _eval_guard(self, guard: Formula, asgn: Assignment) -> Tensor:
-        """Evaluate a quantifier's guard with the exact connectives.
-
-        The aggregators count every entry whose guard is above 0, so a guard
-        must be exactly 0 where it is false. The stable operators never give
-        0 (the stable product maps 0 & 1 to about 1e-6), so inside the whole
-        guard the connectives run without them. Bodies are unchanged.
-        """
-        outer, self._in_guard = self._in_guard, True
-        try:
-            return self._eval(guard, asgn)
-        finally:
-            self._in_guard = outer
-
     def _eval_bound(self, node: Any, asgn: Assignment) -> Tensor:
         """Evaluate a Forall/Exists/Count quantifier node."""
         sig = self.signature
@@ -620,7 +582,7 @@ class Interpretation(torch.nn.Module):
         quantifier = node.quantifier  # "forall", "exists" or "count"
 
         formula_result = self._eval(node.formula, assignment)
-        guard_result   = self._eval_guard(node.guard, assignment) if node.guard else None
+        guard_result   = self._eval(node.guard, assignment) if node.guard else None
 
         axes_ops = self._quantifier_axes(node, struct_var_names or grounded, assignment)
         if quantifier == "count":

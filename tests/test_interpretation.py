@@ -569,12 +569,10 @@ def test_logic_with_defaults_overrides_take_precedence():
 # ---------------------------------------------------------------------------
 # Guards built with connectives
 #
-# The stable operators keep truth values away from 0 (the stable product maps
-# false & true to about 1e-6), and the aggregators count every entry with a
-# weight above 0 as inside the guard. So a guard written as `A(d) & B(d)` used
-# to keep the entries where it is false: max/min ignored it there, and a
-# compound guard that is false everywhere made the p-means average over every
-# entry instead of none. Guards are now evaluated with the exact connectives.
+# The aggregators count every entry with a weight above 0 as inside the guard.
+# The stable operators keep truth values exact, so a guard written as
+# `A(d) & B(d)` is 0 where it is false and leaves those entries out, and a
+# guard false everywhere gives the empty quantifier.
 # ---------------------------------------------------------------------------
 
 def _guard_sig():
@@ -682,21 +680,16 @@ def test_soft_compound_guard_is_a_weighted_mean():
 
 
 def test_guard_and_body_sharing_a_subformula():
-    # The same sub-formula in a guard and outside it gets each its own value:
-    # exact in the guard, stable elsewhere.
+    # A sub-formula has one value, in a guard and outside it: the stable operators keep
+    # exact truth values, so the false conjunction is 0 in a body as in a guard.
     sig = _guard_sig()
     interp = _guard_interp(sig, Logic().with_defaults(),
                            fuzzy_ops.AggregPMeanError(p=4), fuzzy_ops.AggregPMean(p=4))
-    stable = interp("A(d) & B(d)").value
-    assert stable.min().item() > 0                         # the body keeps the stable value
-    # The body is evaluated before the guard ...
+    assert interp("A(d) & B(d)").value.max().item() == 0.0
     phi = sig.parse("∀ d | (A(d) & B(d)): (P(c[d]) & (A(d) & B(d)))")
-    assert interp(phi).value.item() == pytest.approx(1.0, abs=1e-5)
-    # ... and a guard evaluated first doesn't change a later use outside guards.
+    assert interp(phi).value.item() == 1.0
     psi = sig.parse("(∀ d | (A(d) & B(d)): P(c[d])) & (∃ d: (A(d) & B(d)))")
-    exists = interp(sig.parse("∃ d: (A(d) & B(d))")).value
-    assert interp(psi).value.item() == pytest.approx(exists.item(), abs=1e-5)
-    assert exists.item() > 0
+    assert interp(psi).value.item() == 0.0
 
 
 def test_atom_in_guard_and_body_is_called_once():

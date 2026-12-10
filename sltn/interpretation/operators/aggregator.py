@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import math
 from abc import abstractmethod
 
 import torch
 
 from .base import AggregationOperator, fuzzy_operator
-from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0, safe_div
+from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0, safe_div, stable_call
 
 
 @fuzzy_operator
@@ -99,7 +98,8 @@ class AggregGenerated(AggregationOperator):
 
     # A family computes with h = a + b * g, b != 0, which gives the same two forms and is
     # chosen for accuracy (x ** p in place of (1 - x ** p) / p). _h and _h_inv apply the
-    # stable shifts of the family; _h_one and _h_zero are h(1) and h(0).
+    # stable shifts of the family, which give the gradient only (see stable_call); _h_one
+    # and _h_zero are h(1) and h(0).
 
     @abstractmethod
     def _h(self, xs, stable): ...
@@ -120,7 +120,9 @@ class AggregGenerated(AggregationOperator):
         return (h_sum + h_one * (1 - total)).clamp(min(h_one, h_zero), max(h_one, h_zero))
 
     def __call__(self, xs, dim=None, keepdim=False, mask=None, stable=None):
-        stable = self.stable if stable is None else stable
+        return stable_call(self, stable, xs, dim=dim, keepdim=keepdim, mask=mask)
+
+    def _formula(self, xs, dim, keepdim, mask, *, stable):
         if mask is None:
             h = self._h(xs, stable)
             if self.mean:
@@ -129,10 +131,8 @@ class AggregGenerated(AggregationOperator):
             n = h.numel() // h_sum.numel()   # entries per result
             return self._h_inv(self._sum_form(h_sum, n), stable)
         xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
-        # A left-out entry is replaced by 1, the neutral element, and adds nothing. A mean
-        # whose h is infinite at 1 (AggregPMeanError with p <= 0) takes 0 instead.
-        neutral = 1. if math.isfinite(self._h_one()) else 0.
-        h = self._h(torch.where(w > 0, xs, torch.full_like(xs, neutral)), stable)
+        # A left-out entry is replaced by 1, the neutral element, and adds nothing.
+        h = self._h(torch.where(w > 0, xs, torch.ones_like(xs)), stable)
         h_sum = torch.sum(w * h, dim=dim, keepdim=keepdim)
         total = torch.sum(w, dim=dim, keepdim=keepdim)
         h_agg = safe_div(h_sum, total) if self.mean else self._sum_form(h_sum, total)
@@ -149,48 +149,51 @@ class AggregSchweizerSklar(AggregGenerated):
     for ``p = 0``.
 
     The sum form, ``max(0, sum_i x_i ** p - (n - 1)) ** (1 / p)``, is the Schweizer–Sklar
-    t-norm, a ∀: ``p → -∞`` is the minimum, ``p = 0`` the product, ``p = 1`` the Łukasiewicz
-    t-norm. For ``p <= 0`` it is 0 only if an argument is 0, and every argument receives a
-    gradient; for ``p > 0`` it is 0 as soon as ``sum_i x_i ** p`` falls to ``n - 1``, and
-    there gives no gradient. The mean form is :class:`AggregPMean`, and
-    :class:`AggregGeometricMean` for ``p = 0``.
+    t-norm, a ∀: ``p = 0`` is the product and ``p = 1`` the Łukasiewicz t-norm. For
+    ``p > 0`` it is 0 as soon as ``sum_i x_i ** p`` falls to ``n - 1``, and there gives no
+    gradient. The mean form is :class:`AggregPMean`, and :class:`AggregGeometricMean` for
+    ``p = 0``.
 
     Parameters
     ----------
     p : float
-        Any real number.
+        At least 0. A negative ``p`` is not supported: its powers overflow float32 near 0.
+        :class:`AggregAczelAlsina` leans towards the smallest arguments instead.
     mean : bool
         If ``True``, the mean form; otherwise the sum form.
     stable : bool
-        If ``True``, maps the arguments, and the aggregate of their powers, to ``[eps, 1]``
-        with :func:`pi_0`, so that values and gradients stay finite at 0.
+        If ``True``, the gradient is taken with the arguments, and the aggregate of their
+        powers, mapped to ``[eps, 1]`` by :func:`pi_0`, so that it stays finite at 0; the
+        value is exact (see :func:`stable_call`).
     eps : float
         Shift used by :func:`pi_0` when *stable* is ``True``.
     """
-    p: float = -1
+    p: float = 0
     mean: bool = False
     stable: bool = DEFAULT_STABLE
     eps: float = DEFAULT_EPS
 
     def _h(self, xs, stable):
+        if not self.p >= 0:
+            raise ValueError(f"p must be at least 0, got {self.p}.")
         if stable:
             xs = pi_0(xs, self.eps)
         if self.p == 0:
             return -torch.log(xs)
-        return _safe_pow(xs, self.p) if self.p > 0 else torch.pow(xs, self.p)
+        return _safe_pow(xs, self.p)
 
     def _h_inv(self, h, stable):
         if self.p == 0:
             return torch.exp(-h)
         if stable:
             h = pi_0(h, self.eps)
-        return _safe_pow(h, 1 / self.p) if self.p > 0 else torch.pow(h, 1 / self.p)
+        return _safe_pow(h, 1 / self.p)
 
     def _h_one(self):
         return 0. if self.p == 0 else 1.
 
     def _h_zero(self):
-        return float("inf") if self.p <= 0 else 0.
+        return float("inf") if self.p == 0 else 0.
 
 
 class AggregPMean(AggregSchweizerSklar):
@@ -198,7 +201,8 @@ class AggregPMean(AggregSchweizerSklar):
     :class:`AggregSchweizerSklar`.
 
     For ``p >= 1`` it lies between the arithmetic mean and the maximum and suits ∃; for
-    ``p < 1`` it moves towards the minimum and suits ∀. ``p = 0`` is the geometric mean.
+    ``0 <= p < 1`` it lies between the geometric and the arithmetic mean. ``p = 0`` is the
+    geometric mean, and ``p`` must be at least 0.
     ``stable`` and ``eps`` are those of :class:`AggregSchweizerSklar`.
     """
     __slots__ = ()
@@ -238,12 +242,13 @@ class AggregYager(AggregGenerated):
     Parameters
     ----------
     p : float
-        Above 0 in the sum form; any real number in the mean form.
+        Above 0.
     mean : bool
         If ``True``, the mean form; otherwise the sum form.
     stable : bool
-        If ``True``, maps the errors, and the aggregate of their powers, to ``[eps, 1]``
-        with :func:`pi_0`, so that gradients stay finite where the errors are 0.
+        If ``True``, the gradient is taken with the errors, and the aggregate of their
+        powers, mapped to ``[eps, 1]`` by :func:`pi_0`, so that it stays finite where the
+        errors are 0; the value is exact (see :func:`stable_call`).
     eps : float
         Shift used by :func:`pi_0` when *stable* is ``True``.
     """
@@ -255,8 +260,8 @@ class AggregYager(AggregGenerated):
     # Schweizer–Sklar on the errors 1 - x: its methods are reused, on the same fields.
 
     def _h(self, xs, stable):
-        if not (self.mean or self.p > 0):
-            raise ValueError(f"The sum form needs p above 0, got {self.p}.")
+        if not self.p > 0:
+            raise ValueError(f"p must be above 0, got {self.p}.")
         return AggregSchweizerSklar._h(self, 1. - xs, stable)
 
     def _h_inv(self, h, stable):
@@ -274,8 +279,8 @@ class AggregPMeanError(AggregYager):
     of :class:`AggregYager`, and the dual of :class:`AggregPMean`.
 
     A soft ∀ that penalises the errors ``1 - x_i`` by their p-norm: ``p = 1`` is the
-    arithmetic mean, and a larger ``p`` moves it towards the minimum; ``p = 0`` is
-    ``1 - exp(mean_i log(1 - x_i))``. ``stable`` and ``eps`` are those of
+    arithmetic mean, and a larger ``p`` moves it towards the minimum; ``p`` must be above 0.
+    ``stable`` and ``eps`` are those of
     :class:`AggregYager`.
     """
     __slots__ = ()
@@ -382,9 +387,9 @@ class AggregAczelAlsina(AggregationOperator):
     p : float
         At least 1; ``float("inf")`` gives the minimum.
     stable : bool
-        If ``True``, maps inputs to ``[eps, 1]`` with :func:`pi_0`, so that values and
-        gradients stay finite at 0. Otherwise an argument 0 gives a value below the
-        smallest positive float, and no gradient to that argument.
+        If ``True``, the gradient is taken on inputs mapped to ``[eps, 1]`` by
+        :func:`pi_0`, so that it stays finite at 0; the value is exact (see
+        :func:`stable_call`). Otherwise an argument 0 receives no gradient.
     eps : float
         Shift used by :func:`pi_0` when *stable* is ``True``.
     """
@@ -393,16 +398,20 @@ class AggregAczelAlsina(AggregationOperator):
     eps: float = DEFAULT_EPS
 
     def __call__(self, xs, dim=None, keepdim=False, mask=None, stable=None):
+        if not self.p >= 1:
+            raise ValueError(f"p must be at least 1, got {self.p}.")
+        return stable_call(self, stable, xs, dim=dim, keepdim=keepdim, mask=mask)
+
+    def _formula(self, xs, dim, keepdim, mask, *, stable):
         p = self.p
-        stable = self.stable if stable is None else stable
-        if not p >= 1:
-            raise ValueError(f"p must be at least 1, got {p}.")
         if stable:
             xs = pi_0(xs, self.eps)
         u = -torch.log(xs.clamp_min(torch.finfo(xs.dtype).tiny))
+        zero = xs == 0   # -log 0 is infinite: an argument 0 makes the value 0
         w = None
         if mask is not None:
             u, w = torch.broadcast_tensors(u, mask.to(u.dtype))
+            zero = zero & (w > 0)
             u = torch.where(w > 0, u, torch.zeros_like(u))   # a left-out entry counts as 1
         dims = tuple(range(u.ndim)) if dim is None else (dim,) if isinstance(dim, int) else tuple(dim)
         # The p-norm is computed as m * (sum (u / m) ** p) ** (1 / p), with m the largest u,
@@ -417,6 +426,9 @@ class AggregAczelAlsina(AggregationOperator):
                 r = w * r
             s = r.sum(dim=dims, keepdim=True)
             norm = m * torch.pow(torch.where(m > 0, s, torch.ones_like(s)), 1 / p)
+        if not stable:
+            zero = torch.broadcast_to(zero, u.shape).any(dim=dims, keepdim=True)
+            norm = torch.where(zero, torch.full_like(norm, float("inf")), norm)
         if not keepdim:
             norm = norm.squeeze(dims) if norm.ndim else norm
         return torch.exp(-norm)

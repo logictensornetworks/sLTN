@@ -132,7 +132,7 @@ def test_define_rejects_a_recursive_definition():
     ("P & P(a)", r"'P' is a predicate; apply it to its arguments"),
 ])
 def test_define_rejects_bare_predicate_names(body, msg):
-    # The body was accepted and failed only where the definition was used.
+    # The body is checked when the definition is declared, before any use.
     sig = _body_check_sig()
     sig.predicate("Rain", [])
     with pytest.raises(TypeError, match=msg):

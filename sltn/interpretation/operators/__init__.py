@@ -82,7 +82,7 @@ from .negation import (
     NotGodel,
     NotStandard,
 )
-from .utils import DEFAULT_CLASSICAL_THRESHOLD, DEFAULT_EPS, DEFAULT_STABLE, pi_0, pi_1
+from .utils import DEFAULT_CLASSICAL_THRESHOLD, DEFAULT_EPS, DEFAULT_STABLE, pi_0
 
 __all__ = [
     "DEFAULT_CLASSICAL_THRESHOLD",
@@ -133,5 +133,4 @@ __all__ = [
     "UnaryConnectiveOperator",
     "XOrClassical",
     "pi_0",
-    "pi_1",
 ]

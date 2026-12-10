@@ -96,11 +96,11 @@ class OrLuk(OrDual):
     """
     __slots__ = ()
 
-    def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
-        super().__init__(and_op=AndLuk(stable=stable, eps=eps), neg_op=NotStandard())
+    def __init__(self):
+        super().__init__(and_op=AndLuk(), neg_op=NotStandard())
 
     def __repr__(self) -> str:
-        return f"OrLuk(stable={self.stable}, eps={self.eps})"
+        return "OrLuk()"
 
 
 @fuzzy_operator

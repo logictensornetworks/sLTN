@@ -6,7 +6,6 @@ import inspect
 import pytest
 import torch
 
-from sltn.interpretation.apply import _exact
 from sltn.interpretation.operators import (
     AggregDual,
     AggregGeometricMean,
@@ -22,7 +21,7 @@ from sltn.interpretation.operators import (
 def _families(mean=False, stable=False):
     return [AggregLuk(mean=mean, stable=stable), AggregYager(p=2, mean=mean, stable=stable),
             AggregYager(p=0.5, mean=mean, stable=stable)] + [
-        AggregSchweizerSklar(p=p, mean=mean, stable=stable) for p in (-2, -0.5, 0, 0.5, 2)]
+        AggregSchweizerSklar(p=p, mean=mean, stable=stable) for p in (0, 0.5, 2)]
 
 
 @pytest.fixture
@@ -47,7 +46,7 @@ def _yager_tnorm(x, y, p):
     return 1 - torch.clamp(((1 - x) ** p + (1 - y) ** p) ** (1 / p), max=1)
 
 
-@pytest.mark.parametrize("p", [-2, -0.5, 0, 0.5, 1, 2])
+@pytest.mark.parametrize("p", [0, 0.5, 1, 2])
 def test_schweizer_sklar_sum_form_iterates_its_t_norm(xs, p) -> None:
     a, b, c = xs[0], xs[1], xs[2]
     expected = _ss_tnorm(_ss_tnorm(a, b, p), c, p)
@@ -69,7 +68,7 @@ def test_lukasiewicz_is_the_bounded_sum_of_the_errors_and_its_dual_the_bounded_s
 
 @pytest.mark.parametrize("stable", [False, True])
 def test_mean_forms_are_the_existing_means(xs, weights, stable) -> None:
-    for p in (-2, -0.5, 0.5, 2):
+    for p in (0.5, 2):
         assert torch.allclose(AggregSchweizerSklar(p=p, mean=True, stable=stable)(xs, dim=1, mask=weights),
                               AggregPMean(p=p, stable=stable)(xs, dim=1, mask=weights))
     for p in (1, 2, 3):
@@ -97,7 +96,7 @@ def test_sum_forms_are_classical_on_crisp_values() -> None:
 
 def test_mean_forms_are_classical_on_crisp_values_only_with_an_infinite_g_of_zero() -> None:
     for op in _families(mean=True):
-        strict = isinstance(op, AggregSchweizerSklar) and op.p <= 0
+        strict = isinstance(op, AggregSchweizerSklar) and op.p == 0
         assert torch.equal(op(CRISP, dim=1), CLASSICAL) == strict, op
 
 
@@ -154,31 +153,36 @@ def test_nilpotent_sum_forms_give_up_and_strict_ones_do_not() -> None:
         value = op(x)
         value.backward()
         assert value.item() == 0.0 and torch.equal(x.grad, torch.zeros(3)), op
-    for op in (AggregSchweizerSklar(p=-1), AggregSchweizerSklar(p=0)):
-        x.grad = None
-        op(x).backward()
-        assert (x.grad > 0).all(), op
+    x.grad = None
+    AggregSchweizerSklar(p=0)(x).backward()
+    assert (x.grad > 0).all()
 
 
 def test_parameters_are_checked() -> None:
-    with pytest.raises(ValueError, match="above 0"):
-        AggregYager(p=0)(torch.rand(3))
-    AggregYager(p=-1, mean=True)(torch.rand(3))
+    for op in (AggregYager(p=0), AggregYager(p=-1, mean=True), AggregPMeanError(p=-1)):
+        with pytest.raises(ValueError, match="above 0"):
+            op(torch.rand(3))
+    for op in (AggregSchweizerSklar(p=-1), AggregPMean(p=-2)):
+        with pytest.raises(ValueError, match="at least 0"):
+            op(torch.rand(3))
     with pytest.raises(AttributeError):
         AggregLuk().q = 2
 
 
-def test_the_exact_copy_has_stable_false() -> None:
-    for op in (AggregLuk(), AggregYager(p=3, mean=True), AggregSchweizerSklar(p=-1)):
-        exact = _exact(op)
-        assert exact.stable is False and op.stable is True and type(exact) is type(op)
-        assert exact.mean == op.mean and exact.p == op.p
+def test_with_stable_the_value_is_exact_and_the_gradient_shifted(xs) -> None:
+    for op in _families(stable=True) + _families(mean=True, stable=True):
+        x = xs.clone().requires_grad_()
+        value = op(x, dim=1)
+        assert torch.allclose(value, op(xs, dim=1, stable=False), rtol=1e-12, atol=1e-15), op
+        (grad,) = torch.autograd.grad(value.sum(), x)
+        (shifted,) = torch.autograd.grad(op._formula(x, 1, False, None, stable=True).sum(), x)
+        assert torch.allclose(grad, shifted), op
 
 
 def test_a_left_out_entry_changes_nothing() -> None:
     # Whatever its value, even 0 for a generator infinite at 0, an entry of weight 0 leaves
     # the value and the gradients of the other entries as without it.
-    for op in _families(stable=True) + _families(mean=True, stable=True) + [AggregPMeanError(p=-1)]:
+    for op in _families(stable=True) + _families(mean=True, stable=True):
         for left_out in (0.0, 0.3, 1.0):
             x = torch.tensor([0.4, 0.9, left_out], dtype=torch.float64, requires_grad=True)
             w = torch.tensor([1.0, 0.7, 0.0], dtype=torch.float64, requires_grad=True)
@@ -204,8 +208,8 @@ def test_the_pmean_keeps_tiny_values_in_float32() -> None:
 
 
 def test_a_named_aggregator_fixes_settings_of_its_family() -> None:
-    assert repr(AggregPMean(3)) == "AggregPMean(p=3, stable=True, eps=1e-06)"
-    assert repr(AggregGeometricMean(False)) == "AggregGeometricMean(stable=False, eps=1e-06)"
+    assert repr(AggregPMean(3)) == "AggregPMean(p=3, stable=True, eps=1e-12)"
+    assert repr(AggregGeometricMean(False)) == "AggregGeometricMean(stable=False, eps=1e-12)"
     assert AggregPMean().p == 2 and AggregPMean().mean is True
     assert AggregLuk().p == 1 and AggregProd().p == 1 and AggregGeometricMean().p == 0
     assert isinstance(AggregPMean(), AggregSchweizerSklar) and isinstance(AggregPMeanError(), AggregYager)

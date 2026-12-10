@@ -142,14 +142,14 @@ def test_probabilistic_exactly_one_is_a_sum_of_disjoint_terms() -> None:
 def _or_luk(x):
     result = x[..., 0]
     for i in range(1, x.shape[-1]):
-        result = ops.OrLuk(stable=False)(result, x[..., i])
+        result = ops.OrLuk()(result, x[..., i])
     return result
 
 
 def _and_luk(x):
     result = x[..., 0]
     for i in range(1, x.shape[-1]):
-        result = ops.AndLuk(stable=False)(result, x[..., i])
+        result = ops.AndLuk()(result, x[..., i])
     return result
 
 
@@ -164,7 +164,7 @@ def test_lukasiewicz_exactly_is_the_conjunction_of_at_least_and_at_most() -> Non
     x = torch.rand(50, 6, dtype=torch.float64)
     luk = ops.CountLukasiewicz()
     for k in range(8):
-        both = ops.AndLuk(stable=False)(luk.at_least(x, k, dim=1), luk.at_most(x, k, dim=1))
+        both = ops.AndLuk()(luk.at_least(x, k, dim=1), luk.at_most(x, k, dim=1))
         assert torch.allclose(luk.exactly(x, k, dim=1), both), k
 
 

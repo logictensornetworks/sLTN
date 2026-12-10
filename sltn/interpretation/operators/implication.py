@@ -5,7 +5,7 @@ import torch
 from .base import BinaryConnectiveOperator, UnaryConnectiveOperator, fuzzy_operator
 from .conjunction import AndLuk, AndMin, AndProd
 from .negation import NotStandard
-from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0
+from .utils import DEFAULT_EPS, DEFAULT_STABLE, pi_0, stable_call
 
 
 @fuzzy_operator
@@ -73,11 +73,11 @@ class ImpliesLuk(ImpliesDual):
     """
     __slots__ = ()
 
-    def __init__(self, stable=DEFAULT_STABLE, eps=DEFAULT_EPS):
-        super().__init__(and_op=AndLuk(stable=stable, eps=eps), neg_op=NotStandard())
+    def __init__(self):
+        super().__init__(and_op=AndLuk(), neg_op=NotStandard())
 
     def __repr__(self) -> str:
-        return f"ImpliesLuk(stable={self.stable}, eps={self.eps})"
+        return "ImpliesLuk()"
 
 
 @fuzzy_operator
@@ -99,12 +99,15 @@ class ImpliesGoguen(BinaryConnectiveOperator):
     eps: float = DEFAULT_EPS
 
     def __call__(self, x, y, stable=None) -> torch.Tensor:
-        stable = self.stable if stable is None else stable
-        x_raw = x
+        return stable_call(self, stable, x, y)
+
+    def _formula(self, x, y, *, stable):
+        below = torch.le(x, y)
         if stable:
-            x = pi_0(x, self.eps)
-        # The clamp keeps the unselected branch finite, so x = 0 gives no NaN value or gradient.
-        return torch.where(torch.le(x_raw, y), torch.ones_like(y), y / x.clamp_min(self.eps))
+            # The clamp keeps the unselected branch finite, so x = 0 gives no NaN gradient.
+            return torch.where(below, torch.ones_like(y), y / pi_0(x, self.eps).clamp_min(self.eps))
+        # Where x > y, x is positive; elsewhere the division is by 1 and unused.
+        return torch.where(below, torch.ones_like(y), y / torch.where(below, torch.ones_like(x), x))
 
 
 # Equivalence operators
@@ -134,7 +137,9 @@ class EquivSimilarity(BinaryConnectiveOperator):
     eps: float = DEFAULT_EPS
 
     def __call__(self, x, y, stable=None) -> torch.Tensor:
-        stable = self.stable if stable is None else stable
+        return stable_call(self, stable, x, y)
+
+    def _formula(self, x, y, *, stable):
         diff = torch.abs(x - y)
         if stable:
             diff = pi_0(diff, self.eps)

@@ -31,8 +31,8 @@ def test_empty_batch_probe_keeps_batchnorm_state():
 
 
 @pytest.mark.parametrize("stable", [True, False])
-def test_pmean_negative_p_with_mask(stable):
-    agg = AggregPMean(p=-2, stable=stable)
+def test_pmean_infinite_generator_at_zero_with_mask(stable):
+    agg = AggregPMean(p=0, stable=stable)
     xs = torch.tensor([[0.0, 0.5, 0.8], [0.3, 0.0, 0.9]])
     mask = torch.tensor([[False, True, True], [False, False, False]])
     out = agg(xs, dim=1, mask=mask)

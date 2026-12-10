@@ -52,38 +52,6 @@ def test_stable_lukasiewicz_gradient_is_finite():
 # Stable Łukasiewicz operators
 # ---------------------------------------------------------------------------
 
-def test_stable_lukasiewicz_operators_stay_in_unit_interval():
-    """Stable Łukasiewicz operators remain strictly within [0, 1] across the unit grid."""
-    from sltn.interpretation.operators import AndLuk, ImpliesLuk, OrLuk
-    v = torch.tensor([0.0, 0.25, 0.5, 0.75, 1.0])
-    x, y = torch.meshgrid(v, v, indexing="ij")
-    for op in (AndLuk(stable=True), OrLuk(stable=True), ImpliesLuk(stable=True)):
-        r = op(x, y)
-        assert torch.all((r >= 0.0) & (r <= 1.0)), op
-    one, zero = torch.tensor(1.0), torch.tensor(0.0)
-    assert AndLuk(stable=True)(one, one) == 1.0
-    assert OrLuk(stable=True)(zero, zero) == 0.0
-    assert ImpliesLuk(stable=True)(one, zero) == 0.0
-
-
-def test_stable_lukasiewicz_and_in_a_formula_with_crisp_values():
-    """Crisp {0, 1} predicate values evaluated under stable Łukasiewicz satisfy Bool constraints."""
-    from sltn import Interpretation, Signature, Type
-    from sltn.interpretation import Logic
-    from sltn.interpretation.operators import AndLuk, ImpliesLuk, OrLuk
-    sig = Signature("luk")
-    sig.sort("S"); sig.variable("x", "S")
-    sig.predicate("A", ["S"]); sig.predicate("B", ["S"])
-    i = Interpretation(sig)
-    i.logic = Logic(And=AndLuk(stable=True), Or=OrLuk(stable=True), Implies=ImpliesLuk(stable=True))
-    i["S"] = Type("S", shape=(1,), axis_names=["feat"])
-    i["x"] = torch.rand(4, 1)
-    i["A"] = lambda a: torch.ones_like(a)
-    i["B"] = lambda a: torch.ones_like(a)
-    assert torch.all(i("A(x) & B(x)").value == 1.0)
-    assert torch.all(i("A(x) -> B(x)").value <= 1.0)
-
-
 # ---------------------------------------------------------------------------
 # Small connective issues
 # ---------------------------------------------------------------------------
@@ -95,5 +63,5 @@ def test_not_godel_preserves_dtype():
 
 
 def test_lukasiewicz_reprs_are_complete():
-    assert repr(AndLuk()) == "AndLuk(stable=True, eps=1e-06)"
-    assert repr(ImpliesLuk()) == "ImpliesLuk(stable=True, eps=1e-06)"
+    assert repr(AndLuk()) == "AndLuk()"
+    assert repr(ImpliesLuk()) == "ImpliesLuk()"

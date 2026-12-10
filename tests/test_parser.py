@@ -44,7 +44,7 @@ def test_unicode_aliases(sig):
 def test_nullary_predicate_needs_parentheses(sig):
     phi = sig.parse("Rain() -> Rain()")
     assert isinstance(phi.left, AtomicFormula) and isinstance(phi.right, AtomicFormula)
-    # The bare form was accepted as a formula; a bare name is now always a term.
+    # A bare name is always a term, so a nullary predicate without parentheses is an error.
     for bad in ("Rain -> Rain()", "Rain", "not Rain", "A(x) & Rain"):
         with pytest.raises(TypeError, match=r"'Rain' is a nullary predicate; write 'Rain\(\)'"):
             sig.parse(bad)

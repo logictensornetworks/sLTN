@@ -13,15 +13,6 @@ def test_andprod_matches_tensor_product() -> None:
     assert torch.allclose(out, x * y)
 
 
-def test_andprod_stable_avoids_exact_zero() -> None:
-    op = fuzzy_ops.AndProd(stable=True, eps=1e-6)
-    x = torch.tensor([0.0])
-    y = torch.tensor([0.0])
-
-    out = op(x, y)
-    assert out.item() > 0.0
-
-
 def test_implies_goguen_is_one_when_x_leq_y() -> None:
     op = fuzzy_ops.ImpliesGoguen(stable=False)
     x = torch.tensor([0.1, 0.3, 0.6])
@@ -96,25 +87,12 @@ def test_andcos_matches_definition() -> None:
 
 
 def test_andluk_hard_matches_definition() -> None:
-    op = fuzzy_ops.AndLuk(stable=False)
+    op = fuzzy_ops.AndLuk()
     x = torch.tensor([0.3, 0.8, 1.0])
     y = torch.tensor([0.5, 0.5, 1.0])
 
     expected = torch.clamp(x + y - 1.0, min=0.0)
     assert torch.allclose(op(x, y), expected)
-
-
-def test_andluk_call_stable_override() -> None:
-    """Per-call `stable` override behaves like the constructor flag."""
-    op = fuzzy_ops.AndLuk(stable=False)
-    x = torch.tensor([0.0])
-    y = torch.tensor([0.0])
-
-    hard = op(x, y)
-    stable = op(x, y, stable=True)
-    assert torch.allclose(hard, torch.zeros_like(x))
-    assert torch.allclose(stable, torch.zeros_like(x))
-    assert op(torch.tensor([1.0]), torch.tensor([1.0]), stable=True).item() == 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +170,7 @@ def test_implies_reichenbach_matches_definition() -> None:
 
 
 def test_implies_luk_matches_definition() -> None:
-    op = fuzzy_ops.ImpliesLuk(stable=False)
+    op = fuzzy_ops.ImpliesLuk()
     x = torch.tensor([0.2, 0.8, 0.5])
     y = torch.tensor([0.5, 0.3, 0.5])
 
@@ -207,15 +185,6 @@ def test_equiv_similarity_matches_definition() -> None:
 
     expected = 1.0 - torch.abs(x - y)
     assert torch.allclose(op(x, y), expected)
-
-
-def test_equiv_similarity_applies_pi0_only_when_stable() -> None:
-    # float64, so that the eps shift of pi_0 is visible
-    x = torch.tensor([0.4], dtype=torch.float64)
-
-    assert torch.equal(fuzzy_ops.EquivSimilarity(stable=False)(x, x), torch.ones_like(x))
-    assert torch.all(fuzzy_ops.EquivSimilarity(stable=True)(x, x) < 1.0)
-    assert torch.equal(fuzzy_ops.EquivSimilarity(stable=True)(x, x, stable=False), torch.ones_like(x))
 
 
 def test_equiv_similarity_is_symmetric() -> None:
@@ -422,15 +391,12 @@ def test_aggregmin_aggregmax_reject_k_below_one() -> None:
 
 @pytest.mark.parametrize("cls, component, args", [
     (fuzzy_ops.OrProbSum, "and_op", (torch.tensor(0.5), torch.tensor(0.5))),
-    (fuzzy_ops.OrLuk, "and_op", (torch.tensor(1.0), torch.tensor(0.0))),
     (fuzzy_ops.ImpliesReichenbach, "and_op", (torch.tensor(0.0), torch.tensor(0.0))),
-    (fuzzy_ops.ImpliesLuk, "and_op", (torch.tensor(0.0), torch.tensor(0.0))),
 ])
 @pytest.mark.parametrize("setting, value", [("eps", 0.1), ("stable", False)])
 def test_settings_of_a_dual_are_those_of_its_component(cls, component, args, setting, value):
-    # The settings were copied into the component at construction, so assigning them
-    # on the dual afterwards changed nothing. They are now stored on the component only,
-    # and assigning them on the dual writes them there.
+    # The settings are stored on the component only; assigning them on the dual writes
+    # them there.
     op = cls()
     setattr(op, setting, value)
     assert getattr(getattr(op, component), setting) == value
@@ -456,7 +422,7 @@ def test_p_can_be_annealed_on_every_aggregator_of_a_logic():
         assert logic["SatAgg"](xs).item() == pytest.approx(fuzzy_ops.AggregPMeanError(p=p)(xs).item())
 
 
-@pytest.mark.parametrize("p", [-1, 0.5, 2])
+@pytest.mark.parametrize("p", [0.5, 1, 2])
 def test_pmean_error_is_the_dual_of_pmean(p):
     xs = torch.tensor([[0.0, 0.3, 0.9], [0.5, 1.0, 0.2]])
     mask = torch.tensor([[1.0, 0.0, 1.0], [1.0, 1.0, 0.5]])
@@ -723,7 +689,7 @@ def test_aggregprod_and_aggregprobsum_are_aczel_alsina_with_p_fixed_to_one() -> 
     xs = torch.tensor([0.2, 0.9, 0.6])
     assert prod(xs).item() == pytest.approx(xs.prod().item(), rel=1e-5)
     assert probsum(xs).item() == pytest.approx(1 - (1 - xs).prod().item(), rel=1e-5)
-    assert repr(prod) == "AggregProd(stable=True, eps=1e-06)"
+    assert repr(prod) == "AggregProd(stable=True, eps=1e-12)"
 
 
 def test_aczel_alsina_connectives_are_the_aggregators_on_two_arguments() -> None:
@@ -743,7 +709,7 @@ def test_aczel_alsina_connectives_are_the_aggregators_on_two_arguments() -> None
     assert fuzzy_ops.AndAczelAlsina()(torch.rand(3, 1), torch.rand(1, 4)).shape == (3, 4)
     op = fuzzy_ops.OrAczelAlsina(p=3)
     op.p = 4
-    assert op.and_op.p == 4 and repr(op) == "OrAczelAlsina(p=4, stable=True, eps=1e-06)"
+    assert op.and_op.p == 4 and repr(op) == "OrAczelAlsina(p=4, stable=True, eps=1e-12)"
 
 
 def test_a_logic_derives_aczel_alsina_disjunction_and_implication_from_its_conjunction() -> None:
