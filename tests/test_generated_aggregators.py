@@ -115,11 +115,13 @@ def test_a_crisp_mask_leaves_entries_out(xs) -> None:
         assert torch.allclose(op(xs, dim=1, mask=mask), op(xs[:, mask.bool()], dim=1)), op
 
 
-def test_in_the_sum_form_a_weight_counts_the_instance_that_many_times(xs) -> None:
-    mask = torch.tensor([2., 1., 1., 1., 1., 1.], dtype=torch.float64)
-    repeated = torch.cat([xs[:, :1], xs], dim=1)
-    for op in _families():
-        assert torch.allclose(op(xs, dim=1, mask=mask), op(repeated, dim=1)), op
+def test_in_the_sum_form_the_guard_is_the_antecedent_of_an_implication(xs, weights) -> None:
+    # each entry becomes 1 - T(w, 1 - x), the t-conorm of not-w and x, and T is taken over them
+    for op in _families() + [AggregProd(stable=False)]:
+        pairs = torch.stack([weights, 1 - xs], -1)
+        implied = 1 - op(pairs, dim=-1)
+        assert torch.allclose(op(xs, dim=1, mask=weights), op(implied, dim=1)), op
+    assert torch.allclose(AggregProd(stable=False)(xs, dim=1, mask=weights), (1 - weights + weights * xs).prod(1))
 
 
 def test_in_the_mean_form_only_the_ratios_of_the_weights_matter(xs, weights) -> None:
@@ -220,6 +222,7 @@ def test_a_named_aggregator_fixes_settings_of_its_family() -> None:
         AggregPMean(2, p=3)
     with pytest.raises(TypeError):
         AggregGeometricMean(True, 1e-6, 0)
+
 
 # ---------------------------------------------------------------------------
 # Large p: the p-norms are rescaled by their largest term and do not underflow

@@ -198,7 +198,7 @@ def test_product_is_computed_directly() -> None:
     w = torch.rand(3, 4, 5) * (torch.rand(3, 4, 5) > .3)
     for kwargs in ({"dim": (0, 2)}, {"dim": -1, "keepdim": True}, {"dim": -1, "mask": w}):
         assert torch.allclose(fuzzy_ops.AggregAczelAlsina(p=1)(x, **kwargs), fuzzy_ops.AggregProd()(x, **kwargs))
-    assert torch.allclose(fuzzy_ops.AggregProd(stable=False)(x, dim=-1, mask=w), (x ** w).prod(-1))
+    assert torch.allclose(fuzzy_ops.AggregProd(stable=False)(x, dim=-1, mask=w), (1 - w + w * x).prod(-1))
     # A soft weight at an argument 0 gives a finite gradient.
     x = torch.tensor([0., .5], requires_grad=True)
     fuzzy_ops.AggregProd(stable=False)(x, mask=torch.tensor([.5, 1.])).backward()
@@ -354,11 +354,60 @@ def test_kth_gives_the_gradient_to_the_kth_value_only() -> None:
     assert x.grad.tolist() == [0.0, 0.0, 1.0, 0.0]
 
 
-def test_goedel_exactly_one_is_max_one_and_not_max_two() -> None:
+def test_min_and_max_weight_the_entries_as_dubois_prade() -> None:
+    x = torch.tensor([[0.2, 0.9, 0.6]], dtype=torch.float64)
+    w = torch.tensor([[0.5, 1.0, 0.3]], dtype=torch.float64)
+    assert fuzzy_ops.AggregMin()(x, dim=1, mask=w).item() == pytest.approx(0.5)     # min max(1 - w, x)
+    assert fuzzy_ops.AggregMax()(x, dim=1, mask=w).item() == pytest.approx(0.9)     # max min(w, x)
+    assert fuzzy_ops.AggregMax()(x[:, [0, 2]], dim=1, mask=w[:, [0, 2]]).item() == pytest.approx(0.3)
+    # the k-th value is taken over the entries max(1 - w, x), or min(w, x) for max
+    assert fuzzy_ops.AggregMin(k=2)(x, dim=1, mask=w).item() == pytest.approx(0.7)
+    assert fuzzy_ops.AggregMax(k=2)(x, dim=1, mask=w).item() == pytest.approx(0.3)
+
+
+def test_min_and_max_pass_a_gradient_to_a_soft_guard() -> None:
+    x = torch.tensor([0.2, 0.9], dtype=torch.float64)
+    w = torch.tensor([0.5, 1.0], dtype=torch.float64, requires_grad=True)
+    fuzzy_ops.AggregMin()(x, dim=0, mask=w).backward()
+    assert w.grad.tolist() == [-1.0, 0.0]                                             # the min is 1 - w_0
+    w.grad = None
+    fuzzy_ops.AggregMax()(torch.tensor([0.8, 0.1], dtype=torch.float64), dim=0, mask=w).backward()
+    assert w.grad.tolist() == [1.0, 0.0]                                              # the max is w_0
+
+
+def test_goedel_counting_with_a_soft_guard_agrees_with_min_and_max() -> None:
+    # "at least 1" is max min(w, x) and "at least n" is min min(w, x); the guarded ∃ is the same max
+    torch.manual_seed(0)
+    x, w = torch.rand(4, 6, dtype=torch.float64), torch.rand(4, 6, dtype=torch.float64)
+    godel = fuzzy_ops.CountGodel()
+    assert torch.allclose(godel.at_least(x, 1, dim=1, mask=w), fuzzy_ops.AggregMax()(x, dim=1, mask=w))
+    assert torch.allclose(godel.at_least(x, 6, dim=1, mask=w), torch.minimum(w, x).min(1).values)
+
+
+def test_counting_with_a_soft_guard_agrees_with_the_guarded_existential() -> None:
+    # the guard of ∃ is read as G ∧ φ, as in counting: "at least 1" is the guarded ∃ of its t-norm
+    torch.manual_seed(0)
+    x, w = torch.rand(4, 6, dtype=torch.float64), torch.rand(4, 6, dtype=torch.float64)
+    assert torch.allclose(fuzzy_ops.CountProduct().at_least(x, 1, dim=1, mask=w),
+                          fuzzy_ops.AggregProbSum(stable=False)(x, dim=1, mask=w))
+    assert torch.allclose(fuzzy_ops.AggregProbSum(stable=False)(x, dim=1, mask=w), 1 - (1 - w * x).prod(1))
+
+
+def test_a_soft_guard_bounds_the_influence_of_an_instance() -> None:
+    # an instance of weight w lowers a ∀ to 1 - w at most, also when it is false
+    x = torch.tensor([0.0], dtype=torch.float64)
+    for w in (1e-6, 0.1, 0.5):
+        mask = torch.tensor([w], dtype=torch.float64)
+        for op in (fuzzy_ops.AggregProd(stable=False), fuzzy_ops.AggregAczelAlsina(p=2, stable=False),
+                   fuzzy_ops.AggregLuk(stable=False), fuzzy_ops.AggregMin()):
+            assert op(x, mask=mask).item() == pytest.approx(1 - w), (op, w)
+
+
+def test_goedel_exactly_one_is_max_one_minus_max_two() -> None:
     x = torch.rand(6, 5, dtype=torch.float64)
     max1, max2 = fuzzy_ops.AggregMax(k=1)(x, dim=1), fuzzy_ops.AggregMax(k=2)(x, dim=1)
     goedel = fuzzy_ops.CountGodel().exactly(x, 1, dim=1)
-    assert torch.allclose(torch.minimum(max1, 1 - max2), goedel)
+    assert torch.allclose(max1 - max2, goedel)
 
 
 # Weighted p-means

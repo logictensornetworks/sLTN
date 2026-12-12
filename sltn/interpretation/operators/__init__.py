@@ -22,7 +22,7 @@ Aggregation:
                            AggregProd, AggregProbSum, AggregAczelAlsina, AggregAczelAlsinaDual,
                            AggregDual, AggregGenerated, AggregLuk, AggregYager,
                            AggregSchweizerSklar
-  - :mod:`.counting`     — counting quantifiers: CountGodel, CountProbabilistic, CountLukasiewicz
+  - :mod:`.counting`     — counting quantifiers: CountGodel, CountProduct
                            (CountingSemantics)
 """
 from __future__ import annotations
@@ -60,8 +60,7 @@ from .conjunction import (
 from .counting import (
     CountGodel,
     CountingSemantics,
-    CountLukasiewicz,
-    CountProbabilistic,
+    CountProduct,
 )
 from .disjunction import (
     OrAczelAlsina,
@@ -123,8 +122,7 @@ __all__ = [
     "BinaryConnectiveOperator",
     "ConnectiveOperator",
     "CountGodel",
-    "CountLukasiewicz",
-    "CountProbabilistic",
+    "CountProduct",
     "CountingSemantics",
     "EqualityCosine",
     "EqualityCrisp",

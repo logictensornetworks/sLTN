@@ -2,35 +2,61 @@
 
 A counting semantics (:class:`CountingSemantics`) gives the truth degree of "at least
 ``k``" and of "exactly ``k``" along the reduced dims; "at most ``k``" is the negation of
-"at least ``k + 1``". Three semantics are provided:
+"at least ``k + 1``". Two semantics are provided, :class:`CountProduct` (the default) and
+:class:`CountGodel`. For ``n`` instances of truth degrees ``x_1, …, x_n``, both have these
+properties:
 
-- :class:`CountGodel`: order statistics. "At least ``k``" is the k-th largest value.
-  Exact and cheap; the gradient reaches one or two arguments.
-- :class:`CountProbabilistic`: the distribution of the number ``N`` of true instances,
-  when every instance holds independently with probability its truth degree. "At least
-  ``k``" is ``P(N >= k)``. Exact, linear in ``n * k``; every argument receives a gradient.
-- :class:`CountLukasiewicz`: the sum ``S`` of the truth degrees. "At least ``k``" is
-  ``min(1, max(0, S - k + 1))``. Linear in ``n``; every argument receives the same
-  gradient, or none when the value is 0 or 1.
+1. On crisp truth degrees they give the classical truth values.
+2. They do not depend on the order of the instances.
+3. "At least ``k``" does not decrease when a truth degree rises, and does not increase
+   when ``k`` grows.
+4. "At most ``k``" is the negation of "at least ``k + 1``", and "exactly ``k``" is "at
+   least ``k``" minus "at least ``k + 1``"; the truth degrees of "exactly ``k``" for
+   ``k = 0, …, n`` add up to 1.
+5. Without a guard, "at least 1" is the existential quantifier of the t-norm of the
+   semantics and "at least ``n``" its universal quantifier: the probabilistic sum and the
+   product (:class:`AggregProbSum`, :class:`AggregProd`) for :class:`CountProduct`, the
+   maximum and the minimum (:class:`AggregMax`, :class:`AggregMin`) for :class:`CountGodel`.
+6. The truth degrees of "at least ``k``" for ``k = 1, …, n`` add up to ``x_1 + … + x_n``.
+7. An instance whose guard is 0 is left out of the count.
 
-In all three, the truth degrees agree with classical logic on crisp values, "at least
-``k``" decreases as ``k`` grows, and, without a guard or with a crisp one, "at least 1" is
-the semantics' existential quantifier (max, probabilistic sum, bounded sum) and "at least
-``n``" its universal one (min, product, Łukasiewicz t-norm).
+**Construction.** On crisp truth degrees, a counting quantifier is a function ``f`` of the
+set ``B`` of the true instances: ``f(B) = 1`` if ``|B| >= k`` for "at least ``k``", if
+``|B| = k`` for "exactly ``k``", and 0 otherwise. Given a t-norm ``T``, both semantics
+extend ``f`` to [0, 1] in the same way, as
 
-In all three, the truth degrees of "at least ``k``" for ``k = 1, …, n`` add up to the sum
-of the truth degrees of the instances. For two instances this is
-``T(x, y) + S(x, y) = x + y``, Frank's functional equation, which the three pairs of
-t-norm ``T`` and t-conorm ``S`` satisfy: it makes "at least 1" the t-conorm and "at least
-``n``" the t-norm of one counting. The Aczél–Alsina pair does not satisfy it.
+    f(x) = sum over the sets A of instances of  m(A) * T(x_i for i in A),
+
+with ``T`` of no argument equal to 1. On a crisp input, ``T(x_i for i in A)`` is 1 when
+``A`` is a subset of ``B`` and 0 otherwise, so the extension agrees with ``f`` on crisp
+inputs exactly when ``f(B)`` is the sum of the ``m(A)`` over the subsets ``A`` of ``B``.
+This determines the coefficients: ``m`` is the Möbius transform of ``f`` on the lattice of
+the sets of instances, ``m(A) = sum over B ⊆ A of (-1)^(|A| - |B|) f(B)``. For every
+t-norm, ``f`` therefore has exactly one extension of this form. The two semantics take
+the product and the minimum for ``T``; for both, the extension stays in [0, 1], and the
+properties above follow:
+
+- :class:`CountProduct`, ``T`` the product. The extensions of this form are the
+  polynomials of degree at most 1 in each argument, and the extension of ``f`` is its
+  multilinear extension. Grouped by the set of true instances, it is the sum of ``f(B)``
+  times the term ``prod_{i in B} x_i * prod_{j not in B} (1 - x_j)``; "exactly ``k``" is
+  the coefficient of ``z^k`` in ``prod_i (1 - x_i + x_i z)``.
+- :class:`CountGodel`, ``T`` the minimum. With the arguments sorted,
+  ``x_(1) >= … >= x_(n)``, and with ``x_(0) = 1`` and ``x_(n+1) = 0``, it is the sum
+  over ``j`` of ``(x_(j) - x_(j+1)) f(top j)``, where ``top j`` is the set of the ``j``
+  largest. Only the size of the set counts, so "at least ``k``" is ``x_(k)`` and
+  "exactly ``k``" is ``x_(k) - x_(k+1)``.
+
+The t-norm of the ``n`` arguments and the dual t-conorm are of the form above, and they
+agree with "at least ``n``" and "at least 1" on crisp inputs, so they are their
+extensions. The sum of the "at least ``k``" is the extension of the number of true
+instances, which ``x_1 + … + x_n`` also extends.
 
 A guard ``G`` restricts the count to the instances that satisfy it: ``∃≥k x | G: φ``
-counts the instances of ``G ∧ φ``, with the conjunction of the semantics (minimum,
-product, Łukasiewicz t-norm). The count is absolute, so each instance counts at most as
-much as its guard; the guard receives a gradient. This is the classical reading of a guard,
-``∃ x | G: φ`` as ``∃ x (G ∧ φ)``. The aggregators of ``∀`` and ``∃`` read a soft guard as a
-weight of the instance instead, so with a soft guard "at least 1" and ``∃`` differ; with a
-crisp guard they agree.
+counts the instances of ``G ∧ φ``, with the t-norm of the semantics, so each instance
+counts at most as much as its guard, and the guard receives a gradient. With a guard,
+"at least 1" is the guarded ∃ of the t-norm: :class:`AggregProbSum` for the product and
+:class:`AggregMax` for the minimum.
 """
 from __future__ import annotations
 
@@ -106,19 +132,17 @@ class CountingSemantics(ABC):
 
 @fuzzy_operator
 class CountGodel(CountingSemantics):
-    """Gödel counting: order statistics.
+    """Gödel counting: the construction of the module with the minimum, the Choquet integral.
 
-    "At least ``k``" is the k-th largest value, :class:`AggregMax` with the same ``k``, and
-    "exactly ``k``" is ``min(x_(k), 1 - x_(k+1))``. The gradient reaches the k-th (and the
-    (k+1)-th) largest argument only. With a mask, an entry of weight ``w`` counts with
+    "At least ``k``" is the k-th largest value ``x_(k)``, :class:`AggregMax` with the same
+    ``k``, and "exactly ``k``" is ``x_(k) - x_(k+1)``. The gradient of "at least ``k``"
+    reaches the k-th largest argument, and that of "exactly ``k``" the k-th and the
+    (k+1)-th, with opposite signs. With a mask, an entry of weight ``w`` counts with
     ``min(w, x)``: an entry of weight 0 is left out.
     """
 
     def at_least(self, xs, k, dim=None, keepdim=False, mask=None):
         k = _check_count(k)
-        if mask is not None:
-            xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
-            xs, mask = torch.minimum(w, xs), None
         if k == 0:
             x, _, keep = _flatten(xs, dim, mask)
             result = x.new_ones(x.shape[:-1])
@@ -127,31 +151,35 @@ class CountGodel(CountingSemantics):
 
     def exactly(self, xs, k, dim=None, keepdim=False, mask=None):
         k = _check_count(k)
-        return torch.minimum(self.at_least(xs, k, dim=dim, keepdim=keepdim, mask=mask),
-                             self.at_most(xs, k, dim=dim, keepdim=keepdim, mask=mask))
+        return (self.at_least(xs, k, dim=dim, keepdim=keepdim, mask=mask)
+                - self.at_least(xs, k + 1, dim=dim, keepdim=keepdim, mask=mask))
 
 
 @fuzzy_operator
-class CountProbabilistic(CountingSemantics):
-    """Probabilistic counting: the distribution of the number ``N`` of true instances.
+class CountProduct(CountingSemantics):
+    """Product counting: the construction of the module with the product, the multilinear
+    extension.
 
-    Every instance holds independently with probability its truth degree. "At least
-    ``k``" is ``P(N >= k)`` and "exactly ``k``" is ``P(N = k)``; ``P(N >= 1)`` is the
-    probabilistic sum (:class:`AggregProbSum`) and ``P(N >= n)`` the product. The
-    distribution is computed one instance at a time, in time linear in ``n * k``, and
-    every argument receives a gradient. On long axes, many small values add up: ``n``
-    values ``ε`` give ``P(N >= 1) ≈ 1 - exp(-n ε)``.
+    "Exactly ``k``" is the sum, over the sets ``A`` of ``k`` instances, of the product of
+    the ``x_i`` in ``A`` and of the ``1 - x_j`` outside it; "at least ``k``" is the sum of
+    the terms of ``k`` or more instances. "At least 1" is the probabilistic sum
+    (:class:`AggregProbSum`) and "at least ``n``" the product. The sums are computed one
+    instance at a time, in time linear in ``n * k``, and every argument receives a
+    gradient. On long axes, many small values add up: ``n`` values ``ε`` give "at least 1"
+    ``≈ 1 - exp(-n ε)``.
 
-    With a mask, an entry of weight ``w`` holds with probability ``w * x``: an entry of
-    weight 0 is left out.
+    With a mask, an entry of weight ``w`` counts with ``w * x``, the product of the guard
+    and the formula: an entry of weight 0 is left out.
     """
 
     @staticmethod
     def _tail(xs, k, dim, mask):
-        """``P(N = j)`` for ``j < k`` (last axis of size ``k``) and ``P(N >= k)``, for ``k >= 1``."""
+        """The sums of the terms of exactly ``j`` instances for ``j < k`` (last axis of size
+        ``k``), and of ``k`` or more instances, for ``k >= 1``."""
         x, w, keep = _flatten(xs, dim, mask)
         q = x if w is None else w * x
-        # p_j = P(N = j) for j < k, and the tail P(N >= k), updated one instance at a time.
+        # head[j]: exactly j of the instances seen so far hold; tail: at least k. Updated one
+        # instance at a time.
         head = torch.zeros(*q.shape[:-1], k, dtype=q.dtype, device=q.device)
         head[..., 0] = 1.0
         tail = torch.zeros(q.shape[:-1], dtype=q.dtype, device=q.device)
@@ -176,39 +204,4 @@ class CountProbabilistic(CountingSemantics):
         k = _check_count(k)
         head, _, keep = self._tail(xs, k + 1, dim, mask)
         result = head[..., k].clamp(0.0, 1.0)
-        return keep(result) if keepdim else result
-
-
-@fuzzy_operator
-class CountLukasiewicz(CountingSemantics):
-    """Łukasiewicz counting: the sum ``S`` of the truth degrees.
-
-    "At least ``k``" is ``min(1, max(0, S - k + 1))``: "at least 1" is ``min(1, S)``, the
-    Łukasiewicz t-conorm of all the arguments (:class:`OrLuk`), and "at least ``n``" is
-    ``max(0, S - n + 1)``, their Łukasiewicz t-norm (:class:`AndLuk`). "Exactly ``k``" is
-    the Łukasiewicz conjunction of "at least ``k``" and "at most ``k``", which is
-    ``max(0, 1 - |S - k|)``: 1 when the sum is ``k`` and 0 when it is ``k - 1`` or
-    ``k + 1`` away.
-
-    Every argument receives the same gradient, which is 0 where the value is clipped to 0
-    or 1: "at least ``k``" gives no gradient when ``S >= k`` or ``S <= k - 1``. Many small
-    values add up: ``n`` values ``1 / n`` make "exactly 1" true. With a mask, an entry of
-    weight ``w`` adds ``max(0, w + x - 1)`` to the sum: an entry of weight 0 is left out.
-    """
-
-    @staticmethod
-    def _sum(xs, dim, mask):
-        x, w, keep = _flatten(xs, dim, mask)
-        return (x if w is None else (w + x - 1).clamp(min=0.0)).sum(-1), keep
-
-    def at_least(self, xs, k, dim=None, keepdim=False, mask=None):
-        k = _check_count(k)
-        total, keep = self._sum(xs, dim, mask)
-        result = (total - k + 1).clamp(0.0, 1.0)
-        return keep(result) if keepdim else result
-
-    def exactly(self, xs, k, dim=None, keepdim=False, mask=None):
-        k = _check_count(k)
-        total, keep = self._sum(xs, dim, mask)
-        result = (1 - (total - k).abs()).clamp(min=0.0)
         return keep(result) if keepdim else result

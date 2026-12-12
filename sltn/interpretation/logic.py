@@ -298,7 +298,7 @@ class Logic:
            of its dimension: :class:`AggregPMeanError` with ``p = 2`` for ``"forall"``,
            :class:`AggregAczelAlsinaDual` for ``"exists"``, with ``p = max(1, ln n)`` if the
            dimension was declared with ``n`` labels, else ``p = 2``, and
-           :class:`CountProbabilistic` for ``"count"``.
+           :class:`CountProduct` for ``"count"``.
 
         A structural ∀ often ranges over many instances that the networks start far from
         satisfying, and the p-mean error passes a gradient to every instance. A structural ∃
@@ -343,15 +343,13 @@ class Logic:
         The quantifiers over variables default to the operators of the stable
         product configuration of LTN, the p-mean error (``Forall``) and the p-mean
         (``Exists``), both with ``p=2``. The counting quantifiers over variables
-        (``Count``) default to :class:`CountProbabilistic`, the distribution of the number of
-        true instances: it is classical on crisp truth values, "at least k" decreases with
-        ``k``, and the values of "exactly k" for ``k = 0, …, n`` add up to 1. ``∃≥1`` is then
-        the probabilistic sum, which differs from the p-mean of ``∃``. ``SatAgg`` defaults to the p-mean error
-        with ``p=2``, as in LTN: it combines the clauses into one
-        training objective, and a clause that cannot be fully satisfied lowers it
-        without dominating it. ``AggregAczelAlsina`` makes it the conjunction of the
-        clauses, classical on crisp truth values, for a knowledge base known to be
-        consistent.
+        (``Count``) default to :class:`CountProduct`, the counting built on the product
+        t-norm. ``∃≥1`` is then the probabilistic sum, which differs from the p-mean of
+        ``∃``. ``SatAgg`` defaults to the p-mean error with ``p=2``, as in LTN: it
+        combines the clauses into one training objective, and a clause that cannot be
+        fully satisfied lowers it without dominating it. ``AggregAczelAlsina`` makes it
+        the conjunction of the clauses, classical on crisp truth values, for a knowledge
+        base known to be consistent.
 
         The entries of ``StructAgg`` and ``VarAgg``, and ``StructForall`` /
         ``StructExists`` / ``StructCount``, are copied as given: a structural quantifier without an
@@ -395,7 +393,7 @@ class Logic:
             Equiv=equiv_op,
             Forall=self.Forall or aggregator.AggregPMeanError(p=2, stable=stable, eps=eps),
             Exists=self.Exists or aggregator.AggregPMean(p=2, stable=stable, eps=eps),
-            Count=self.Count or counting.CountProbabilistic(),
+            Count=self.Count or counting.CountProduct(),
             SatAgg=self.SatAgg or aggregator.AggregPMeanError(p=2, stable=stable, eps=eps),
             # The StructAgg and VarAgg setters copy two levels deep, so setting a
             # quantifier operator on the result does not change this Logic.
@@ -464,7 +462,7 @@ class Logic:
             if kind == "forall":
                 op = aggregator.AggregPMeanError(p=2, stable=self.stable, eps=self.eps)
             elif kind == "count":
-                op = counting.CountProbabilistic()
+                op = counting.CountProduct()
             else:
                 p = 2.0
                 dimension = self._signature.dimensions.get(dim) if self._signature is not None else None
@@ -516,7 +514,7 @@ class Logic:
             logic["∀,t"] = AggregPMean(p=2)   # binds dimension T (t ranges over T)
             logic["∃,t"] = AggregPMean(p=1)
             logic["∃,k"] = AggregAczelAlsinaDual()   # the quantifiers over the variable k
-            logic["#"] = CountProbabilistic()        # the counting quantifiers ∃≥k, ∃=k, ...
+            logic["#"] = CountProduct()              # the counting quantifiers ∃≥k, ∃=k, ...
             logic["#,t"] = CountGodel()              # the counting quantifiers over dimension T
         """
         if "," in key:

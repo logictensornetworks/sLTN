@@ -17,9 +17,11 @@ class AggregMin(AggregationOperator):
     value: on crisp values it is 1 if fewer than ``k`` arguments are 0, so it reads "all
     but at most ``k - 1`` hold". Only the k-th smallest argument receives a gradient.
 
-    The value is taken over all the reduced dims jointly. A mask only decides whether an
-    entry takes part (weight above 0): soft weights are not used, and the mask receives no
-    gradient. With fewer than ``k`` entries taking part, the result is 1.
+    The value is taken over all the reduced dims jointly. A mask gives each entry a weight
+    ``w`` in [0, 1], and the entry enters as ``max(1 - w, x)``, the Dubois–Prade weighted
+    minimum ``min_i max(1 - w_i, x_i)`` for ``k = 1``: an entry of weight 1 enters as itself,
+    an entry of weight 0 as 1, which leaves it out, and the mask receives a gradient where
+    ``1 - w > x``. With fewer than ``k`` entries, the result is 1.
 
     Parameters
     ----------
@@ -47,17 +49,12 @@ class AggregMin(AggregationOperator):
         if mask is not None:
             # Broadcasting lets a mask over some dims weight every entry it spans.
             xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
+            xs = torch.maximum(1. - w, xs)
         flat = flatten(xs)
         if self.k > flat.shape[-1]:
             result = flat.new_ones(flat.shape[:-1])
         else:
-            if mask is not None:
-                # A left-out entry is +inf, after every entry taking part.
-                valid = flatten(w > 0)
-                flat = torch.where(valid, flat, float("inf"))
             result = torch.topk(flat, k=self.k, dim=-1, largest=False, sorted=True).values[..., -1]
-            if mask is not None:
-                result = torch.where(valid.sum(dim=-1) >= self.k, result, torch.ones_like(result))
 
         if keepdim:
             for d in dims:
@@ -107,6 +104,22 @@ def _power_norm(u, p, dim, keepdim, mask, mean):
     return norm, empty
 
 
+def _implied_by_guard(op, xs, mask, stable):
+    """Each entry ``x`` of guard weight ``w`` replaced by ``¬w ∨ x``, the guard read as the
+    antecedent of an implication, with the t-norm ``T`` of the ∀ aggregator *op* and its
+    dual t-conorm: ``1 - T(w, 1 - x)``.
+
+    An entry of weight 1 is kept and an entry of weight 0 becomes 1, which leaves it out,
+    with exact values; the gradient is that of ``1 - T(w, 1 - x)`` at every weight.
+    """
+    xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
+    # T(0, b) = 0 for every b: an entry of weight 0 passes no gradient to x, whatever the surrogate.
+    body = torch.where(w == 0, xs.detach(), xs)
+    implied = 1. - op._formula(torch.stack([w, 1. - body], -1), -1, False, None, stable=stable)
+    exact = torch.where(w == 1, xs, torch.where(w == 0, torch.ones_like(xs), implied))
+    return implied + (exact - implied).detach()
+
+
 class AggregGenerated(AggregationOperator):
     """Base of the aggregators given by an additive generator ``g``: a continuous, strictly
     decreasing map of ``[0, 1]`` onto ``[0, g(0)]``, with ``g(1) = 0`` and ``g(0)`` finite
@@ -125,9 +138,13 @@ class AggregGenerated(AggregationOperator):
     Łukasiewicz t-norm and the arithmetic mean. :class:`AggregDual` gives the t-conorm, or
     the dual mean, for ∃.
 
-    With a mask of weights ``w``, each ``g(x_i)`` is multiplied by ``w_i``: in the sum form
-    an entry counts ``w_i`` times, and the mean form divides by ``sum_i w_i``. An entry of
-    weight 0 adds nothing and receives no gradient; the empty ∀ is 1.
+    A mask of weights ``w`` enters the two forms differently. In the mean form each
+    ``g(x_i)`` is multiplied by ``w_i`` and the sum divided by ``sum_i w_i``: the guard gives
+    the weight of each instance in a sub-population, and only the ratios of the weights
+    count. In the sum form the guard is read as the antecedent of an implication: each
+    entry becomes ``S(1 - w_i, x_i) = 1 - T(w_i, 1 - x_i)``, with the t-norm ``T`` of the
+    aggregator and its dual t-conorm ``S``, and the t-norm is taken over these entries. In
+    both forms an entry of weight 0 is left out and the empty ∀ is 1.
     """
     __slots__ = ()
 
@@ -158,6 +175,8 @@ class AggregGenerated(AggregationOperator):
         return stable_call(self, stable, xs, dim=dim, keepdim=keepdim, mask=mask)
 
     def _formula(self, xs, dim, keepdim, mask, *, stable):
+        if mask is not None and not self.mean:
+            xs, mask = _implied_by_guard(self, xs, mask, stable), None
         if mask is None:
             h = self._h(xs, stable)
             if self.mean:
@@ -171,7 +190,7 @@ class AggregGenerated(AggregationOperator):
         h = self._h(torch.where(w > 0, xs, torch.ones_like(xs)), stable)
         h_sum = torch.sum(w * h, dim=dim, keepdim=keepdim)
         total = torch.sum(w, dim=dim, keepdim=keepdim)
-        h_agg = safe_div(h_sum, total) if self.mean else self._sum_form(h_sum, total)
+        h_agg = safe_div(h_sum, total)
         # The empty ∀ is 1. There the inverse is taken at an inner point, where its gradient is finite.
         empty = total == 0
         inner = self._h(xs.new_tensor(0.5), stable)
@@ -240,7 +259,6 @@ class AggregSchweizerSklar(AggregGenerated):
             raise ValueError(f"p must be at least 0, got {self.p}.")
         norm, empty = _power_norm(xs, self.p, dim, keepdim, mask, mean=True)
         return torch.where(empty, torch.ones_like(norm), norm)   # the empty ∀ is 1
-
 
 
 class AggregPMean(AggregSchweizerSklar):
@@ -328,9 +346,10 @@ class AggregYager(AggregGenerated):
             return AggregGenerated._formula(self, xs, dim, keepdim, mask, stable=True)
         if not self.p > 0:
             raise ValueError(f"p must be above 0, got {self.p}.")
+        if mask is not None and not self.mean:
+            xs, mask = _implied_by_guard(self, xs, mask, stable), None
         norm, _ = _power_norm(1. - xs, self.p, dim, keepdim, mask, mean=self.mean)
         return 1. - (norm if self.mean else norm.clamp(max=1.))
-
 
 
 class AggregPMeanError(AggregYager):
@@ -404,10 +423,10 @@ class AggregMax(AggregDual):
 
     ``k = 1`` (default) is the maximum. For ``k > 1`` the result is the k-th largest
     value: on crisp values it is 1 if at least ``k`` arguments are 1, so it reads "at
-    least ``k`` hold", the Gödel counting quantifier. "Exactly k" is
-    ``AggregMax(k) ∧ ¬AggregMax(k + 1)``, which with the minimum for ∧ is
-    ``min(x_(k), 1 - x_(k+1))`` (:class:`CountGodel`). Only the k-th largest argument
-    receives a gradient. With fewer than ``k`` entries taking part, the result is 0.
+    least ``k`` hold", the Gödel counting quantifier (:class:`CountGodel`). Only the k-th
+    largest argument receives a gradient. With a mask of weights ``w``, an entry enters as
+    ``min(w, x)``, the Dubois–Prade weighted maximum ``max_i min(w_i, x_i)`` for ``k = 1``.
+    With fewer than ``k`` entries, the result is 0.
     """
     __slots__ = ()
 
@@ -427,17 +446,8 @@ class AggregMax(AggregDual):
         return f"AggregMax(k={self.k})"
 
 
-def _product(xs, dim, keepdim, mask):
-    """``prod_i x_i ** w_i`` over *dim*: an entry of weight 0 counts as 1, an entry of
-    weight 1 as itself."""
-    if mask is not None:
-        xs, w = torch.broadcast_tensors(xs, mask.to(xs.dtype))
-        positive = xs > 0
-        # x ** w for a weight strictly between 0 and 1 has an infinite slope at x = 0; the
-        # power is taken on positive bases only, and is 0 at x = 0.
-        base = torch.where(positive, xs, torch.ones_like(xs))
-        soft = torch.where(positive, base ** w, torch.zeros_like(xs))
-        xs = torch.where(w == 0, torch.ones_like(xs), torch.where(w == 1, xs, soft))
+def _product(xs, dim, keepdim):
+    """``prod_i x_i`` over *dim*."""
     dims = tuple(range(xs.ndim)) if dim is None else (dim,) if isinstance(dim, int) else tuple(dim)
     dims = tuple(sorted(d % xs.ndim for d in dims)) if xs.ndim else ()
     kept = [xs.shape[d] for d in range(xs.ndim) if d not in dims]
@@ -458,9 +468,10 @@ class AggregAczelAlsina(AggregationOperator):
     that a large ``p`` neither overflows nor underflows. ``p = 1`` is the product
     (:class:`AggregProd`) and ``p → ∞`` the minimum. It agrees with classical logic on crisp
     values and stays close to it near them: one argument ``1 - δ`` among ones gives
-    ``1 - δ``. Every argument receives a gradient, the smallest ones the largest share. With
-    a mask, the weight of an entry multiplies ``u_i ** p``; an entry of weight 0 is left out,
-    and the empty ∀ is 1.
+    ``1 - δ``. Every argument receives a gradient, the smallest ones the largest share. A
+    mask of weights ``w`` is read as the antecedent of an implication, as in the sum form of
+    :class:`AggregGenerated`: each entry becomes ``1 - T(w_i, 1 - x_i)``, with this t-norm
+    ``T``; an entry of weight 0 is left out, and the empty ∀ is 1.
 
     Parameters
     ----------
@@ -484,17 +495,14 @@ class AggregAczelAlsina(AggregationOperator):
 
     def _formula(self, xs, dim, keepdim, mask, *, stable):
         p = self.p
+        if mask is not None:
+            xs, mask = _implied_by_guard(self, xs, mask, stable), None
         if stable:
             xs = pi_0(xs, self.eps)
         if p == 1:
-            return _product(xs, dim, keepdim, mask)
+            return _product(xs, dim, keepdim)
         u = -torch.log(xs.clamp_min(torch.finfo(xs.dtype).tiny))
         zero = xs == 0   # -log 0 is infinite: an argument 0 makes the value 0
-        w = None
-        if mask is not None:
-            u, w = torch.broadcast_tensors(u, mask.to(u.dtype))
-            zero = zero & (w > 0)
-            u = torch.where(w > 0, u, torch.zeros_like(u))   # a left-out entry counts as 1
         dims = tuple(range(u.ndim)) if dim is None else (dim,) if isinstance(dim, int) else tuple(dim)
         # The p-norm is computed as m * (sum (u / m) ** p) ** (1 / p), with m the largest u,
         # so that u ** p neither overflows nor underflows for large p.
@@ -504,8 +512,6 @@ class AggregAczelAlsina(AggregationOperator):
         else:
             safe_m = torch.where(m > 0, m, torch.ones_like(m))
             r = torch.pow(u / safe_m, p)
-            if w is not None:
-                r = w * r
             s = r.sum(dim=dims, keepdim=True)
             norm = m * torch.pow(torch.where(m > 0, s, torch.ones_like(s)), 1 / p)
         if not stable:
@@ -542,7 +548,9 @@ class AggregAczelAlsinaDual(AggregDual):
 class AggregProd(AggregAczelAlsina):
     """Product fuzzy aggregation, ``prod_i x_i``: the product t-norm extended to many
     arguments, a ∀, and :class:`AggregAczelAlsina` with ``p = 1``. Its value decreases with
-    the number of arguments. With a mask it is ``prod_i x_i ** w_i``.
+    the number of arguments. With a mask of weights ``w`` it is
+    ``prod_i (1 - w_i + w_i x_i)``: the guard is read as the antecedent of an implication,
+    ``¬w ∨ x`` with the probabilistic sum.
 
     ``stable`` and ``eps`` are those of :class:`AggregAczelAlsina`. The product is computed
     directly, so its gradient is the product of the other arguments everywhere, at 0 and at

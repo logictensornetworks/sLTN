@@ -600,8 +600,8 @@ def test_logic_with_defaults_overrides_take_precedence():
 # ---------------------------------------------------------------------------
 # Guards built with connectives
 #
-# The aggregators count every entry with a weight above 0 as inside the guard.
-# The stable operators keep truth values exact, so a guard written as
+# Every aggregator leaves out an entry of weight 0. The stable operators keep
+# truth values exact, so a guard written as
 # `A(d) & B(d)` is 0 where it is false and leaves those entries out, and a
 # guard false everywhere gives the empty quantifier.
 # ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@ import sltn
 import sltn.interpretation.operators as ops
 from sltn import Count, Exists, Interpretation, Logic, Signature
 
-SEMANTICS = [ops.CountGodel(), ops.CountProbabilistic(), ops.CountLukasiewicz()]
+SEMANTICS = [ops.CountGodel(), ops.CountProduct()]
 RELATIONS = ("at_least", "at_most", "exactly")
 
 
@@ -112,8 +112,8 @@ def test_counting_quantifier_in_a_definition(sig, interp) -> None:
 # Logic keys
 # ---------------------------------------------------------------------------
 
-def test_default_counting_semantics_is_probabilistic(interp) -> None:
-    assert isinstance(interp.logic["#"], ops.CountProbabilistic)
+def test_default_counting_semantics_is_product(interp) -> None:
+    assert isinstance(interp.logic["#"], ops.CountProduct)
     assert interp.logic["count"] is interp.logic["#"]
     assert interp.logic["#,x"] is interp.logic["#"]
     assert isinstance(Logic.classical().Count, ops.CountGodel)
@@ -139,12 +139,12 @@ def test_counting_semantics_of_a_dimension() -> None:
     sig.structural_variable("t", "T")
     sig.structural_variable("u", "U")
     interp = Interpretation(sig)
-    assert isinstance(interp.logic["#,t"], ops.CountProbabilistic)
-    assert isinstance(interp.logic["#,u"], ops.CountProbabilistic)
+    assert isinstance(interp.logic["#,t"], ops.CountProduct)
+    assert isinstance(interp.logic["#,u"], ops.CountProduct)
     assert interp.logic["#,T"] is interp.logic["#,t"]
     assert interp.logic["#,t"] is not interp.logic["#,u"]           # one per dimension
-    interp.logic["#,t"] = ops.CountProbabilistic()
-    assert isinstance(interp.logic["#,T"], ops.CountProbabilistic)
+    interp.logic["#,t"] = ops.CountProduct()
+    assert isinstance(interp.logic["#,T"], ops.CountProduct)
     interp.logic = Logic(StructCount=ops.CountGodel())
     assert isinstance(interp.logic["#,u"], ops.CountGodel)
 
