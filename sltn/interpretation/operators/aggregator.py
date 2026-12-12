@@ -75,6 +75,38 @@ def _safe_pow(base, exponent):
     return torch.where(zero, torch.zeros_like(base), power)
 
 
+def _power_norm(u, p, dim, keepdim, mask, mean):
+    """``(sum_i w_i u_i ** p) ** (1 / p)`` over *dim* for ``u >= 0`` and ``p > 0``, divided
+    inside the root by ``sum_i w_i`` (or by the number of entries) if *mean*.
+
+    The powers are taken on ``u_i / m``, with ``m`` the largest ``u_i`` of positive weight,
+    and the root is multiplied by ``m``: the value is the same, and ``u ** p`` neither
+    underflows nor overflows for a large ``p``. An entry of weight 0 adds nothing. Returns
+    the value and, if *mean*, a mask of the results with no weight.
+    """
+    dims = tuple(range(u.ndim)) if dim is None else (dim,) if isinstance(dim, int) else tuple(dim)
+    w = None
+    if mask is not None:
+        u, w = torch.broadcast_tensors(u, mask.to(u.dtype))
+        u = torch.where(w > 0, u, torch.zeros_like(u))
+    m = torch.amax(u, dim=dims, keepdim=True).detach()
+    m = torch.where(m > 0, m, torch.ones_like(m))   # all u_i are 0: the powers need no rescaling
+    r = _safe_pow(u / m, p)
+    if w is not None:
+        r = w * r
+    total = r.sum(dim=dims, keepdim=True)
+    empty = None
+    if mean:
+        n = w.sum(dim=dims, keepdim=True) if w is not None else torch.full_like(total, math.prod(u.shape[d] for d in dims))
+        empty = n == 0
+        total = safe_div(total, n)
+    norm = m * _safe_pow(total, 1 / p)
+    if not keepdim:
+        norm = norm.squeeze(dims) if norm.ndim else norm
+        empty = None if empty is None else (empty.squeeze(dims) if empty.ndim else empty)
+    return norm, empty
+
+
 class AggregGenerated(AggregationOperator):
     """Base of the aggregators given by an additive generator ``g``: a continuous, strictly
     decreasing map of ``[0, 1]`` onto ``[0, g(0)]``, with ``g(1) = 0`` and ``g(0)`` finite
@@ -199,6 +231,17 @@ class AggregSchweizerSklar(AggregGenerated):
     def _h_zero(self):
         return float("inf") if self.p == 0 else 0.
 
+    def _formula(self, xs, dim, keepdim, mask, *, stable):
+        # The exact p-mean is a p-norm, computed by _power_norm so that a large p does not
+        # underflow; the stable formula, which gives the gradient only, is that of the generator.
+        if stable or self.p == 0 or not self.mean:
+            return AggregGenerated._formula(self, xs, dim, keepdim, mask, stable=stable)
+        if not self.p > 0:
+            raise ValueError(f"p must be at least 0, got {self.p}.")
+        norm, empty = _power_norm(xs, self.p, dim, keepdim, mask, mean=True)
+        return torch.where(empty, torch.ones_like(norm), norm)   # the empty ∀ is 1
+
+
 
 class AggregPMean(AggregSchweizerSklar):
     """pMean fuzzy aggregation, ``(mean_i x_i ** p) ** (1 / p)``: the mean form of
@@ -276,6 +319,18 @@ class AggregYager(AggregGenerated):
 
     def _h_zero(self):
         return AggregSchweizerSklar._h_one(self)
+
+    def _formula(self, xs, dim, keepdim, mask, *, stable):
+        # The exact value is 1 minus the p-norm of the errors, computed by _power_norm so that
+        # a large p does not underflow; the sum form is 0 once the norm reaches 1. The stable
+        # formula, which gives the gradient only, is that of the generator.
+        if stable:
+            return AggregGenerated._formula(self, xs, dim, keepdim, mask, stable=True)
+        if not self.p > 0:
+            raise ValueError(f"p must be above 0, got {self.p}.")
+        norm, _ = _power_norm(1. - xs, self.p, dim, keepdim, mask, mean=self.mean)
+        return 1. - (norm if self.mean else norm.clamp(max=1.))
+
 
 
 class AggregPMeanError(AggregYager):

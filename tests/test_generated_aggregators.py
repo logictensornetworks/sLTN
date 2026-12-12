@@ -220,3 +220,43 @@ def test_a_named_aggregator_fixes_settings_of_its_family() -> None:
         AggregPMean(2, p=3)
     with pytest.raises(TypeError):
         AggregGeometricMean(True, 1e-6, 0)
+
+# ---------------------------------------------------------------------------
+# Large p: the p-norms are rescaled by their largest term and do not underflow
+# ---------------------------------------------------------------------------
+
+def _norm64(u, p, mean):
+    """The p-norm (or p-mean) of the rows of u in double precision, rescaled by the largest entry."""
+    u = u.double()
+    m = u.amax(1, keepdim=True)
+    r = (u / m).pow(p)
+    return m.squeeze(1) * (r.mean(1) if mean else r.sum(1)).pow(1 / p)
+
+
+@pytest.mark.parametrize("p", [20, 50, 100])
+@pytest.mark.parametrize("stable", [True, False])
+def test_power_aggregators_do_not_underflow_for_a_large_p(p, stable):
+    torch.manual_seed(0)
+    near_0 = torch.rand(8, 30) * 1e-3
+    near_1 = 1 - torch.rand(8, 30) * 1e-4
+    w = torch.rand(8, 30)
+    cases = [
+        (AggregPMean(p=p, stable=stable), near_0, lambda x: _norm64(x, p, mean=True)),
+        (AggregPMeanError(p=p, stable=stable), near_1, lambda x: 1 - _norm64(1 - x, p, mean=True)),
+        (AggregYager(p=p, stable=stable), near_1, lambda x: 1 - _norm64(1 - x, p, mean=False).clamp(max=1)),
+    ]
+    # the stable operators add the exact value to a surrogate as a correction, with a rounding of
+    # the order of the surrogate's last digit
+    atol = 1e-7 if stable else 1e-10
+    for op, x, reference in cases:
+        assert torch.allclose(op(x, dim=1).double(), reference(x), rtol=1e-5, atol=atol), op
+        weighted = op(x, dim=1, mask=w).double()
+        assert (weighted > 0).all() and (weighted < 1).all(), op
+
+
+def test_exact_pmean_gradient_does_not_vanish_for_a_large_p():
+    x = (torch.rand(1, 30) * 1e-3).requires_grad_(True)
+    AggregPMean(p=20, stable=False)(x, dim=1).backward()
+    x64 = x.detach().double().requires_grad_(True)
+    x64.pow(20).mean(1).pow(1 / 20).backward()
+    assert torch.allclose(x.grad.double(), x64.grad, rtol=1e-4, atol=1e-12)
