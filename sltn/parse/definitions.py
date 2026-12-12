@@ -252,7 +252,7 @@ def _check_names(defn: Any, body: Any, sig: Any) -> None:
             f"Definition '{defn.name}' is recursive: its body uses '{defn.name}'. Definitions "
             f"are expanded when formulas are parsed, so they cannot refer to themselves."
         )
-    for n in sorted(called - set(sig.definitions)):
+    for n in sorted(called - set(sig.definitions) - {"="}):   # '=' is built in, resolved per sort
         _check_declared(defn, n, sig)
     for n in sorted(_names_in(body) - set(defn.params)):
         misused = misused_name_error(n, sig) if n in sig.predicates else None

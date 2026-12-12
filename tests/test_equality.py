@@ -226,3 +226,31 @@ def test_types_with_equalities_pickle():
     interp = Interpretation(sig, G=sltn.product_type(sltn.Real, (2,)), g=torch.rand(3, 2, 1))
     back = pickle.loads(pickle.dumps(interp))
     assert torch.allclose(back("g = g").value, interp("g = g").value)
+
+
+def test_definitions_can_use_the_built_in_equality():
+    sig = Signature("eq")
+    sig.sort("Colour")
+    sig.sort("Point")
+    sig.variable("a", "Colour")
+    sig.variable("u", "Point")
+    sig.constant("red", "Colour")
+    sig.define("Red", ["a"], "a = red")
+    sig.define("Mixed", ["a", "u"], "a = u")
+    interp = Interpretation(sig, Colour=sltn.categorical_type("Colour", 3),
+                            a=torch.tensor([[.64, .36, 0.], [0., .25, .75]]), red=torch.tensor([1., 0., 0.]))
+    assert torch.allclose(interp("Red(a)").value.flatten(), torch.tensor([.8, 0.]))
+    with pytest.raises(TypeError):
+        sig.parse("Mixed(a, u)")
+
+
+def test_categorical_type_accepts_rounding_of_grouped_classes():
+    # four confident classes summed into one group give 1 + 1.2e-7 in float32
+    groups = torch.tensor([[1., 0.], [1., 0.], [1., 0.], [1., 0.], [0., 1.]])
+    digits = torch.tensor([[0.9999999, 3e-8, 3e-8, 3e-8, 1e-9]])
+    stage = sltn.categorical_type("Stage", 2)
+    stage.validate(digits @ groups)
+    assert stage.constraint(torch.tensor([[1 + 1.2e-7, 0.]]))
+    assert not stage.constraint(torch.tensor([[1.1, -0.1]]))
+    assert not stage.constraint(torch.tensor([[0.7, 0.7]]))
+

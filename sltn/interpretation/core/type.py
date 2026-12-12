@@ -117,9 +117,11 @@ def _is_complex(x: torch.Tensor) -> bool:
 
 
 def _is_on_simplex(x: torch.Tensor) -> bool:
-    # A softmax over n classes sums to 1 up to a few units of 1e-7 per class.
+    # A softmax over n classes sums to 1 up to a few units of 1e-7 per class, and a sum of its
+    # entries, such as the truth value of a group of classes, can exceed 1 by as much.
     tolerance = 1e-5 * x.shape[-1]
-    return bool((((x >= 0) & (x <= 1)).all(-1) & ((x.sum(-1) - 1).abs() <= tolerance)).all())
+    inside = (x >= 0) & (x <= 1 + tolerance)
+    return bool((inside.all(-1) & ((x.sum(-1) - 1).abs() <= tolerance)).all())
 
 
 def _is_unit(x: torch.Tensor) -> bool:
